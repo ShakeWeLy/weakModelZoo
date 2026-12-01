@@ -65,7 +65,7 @@ project3_2612_HebrainGNN/
 
 | 字段 | 形状 | 含义 |
 | --- | --- | --- |
-| `X` | `[B, N, C0]` | 节点特征（论文：fMRI 功能连接） |
+| `X` | `[B, N, C0]` | 节点特征矩阵；单图为 \(X\in\mathbb{R}^{N\times C_0}\)，第 \(i\) 行是脑区 \(i\) 的功能连接特征（fMRI） |
 | `adj_list` | 长度 2，各 `[B, N, N]` | 见下表 |
 | `edge_weight_list` | 长度 2，各 `[B, N, N]` | 与 `adj_list` 对齐的 DTI 边权 |
 | `mask_left` | `[N]` bool | 左半球节点掩码 |
@@ -118,7 +118,7 @@ logits = model(
 
 | 字段 | 形状 |
 | --- | --- |
-| `X` | `[N, C0]` |
+| `X` | `[N, C0]`，第 \(i\) 行 = 脑区 \(i\) 的功能连接特征 |
 | `A_intra`, `A_inter`, `E_intra`, `E_inter` | 各 `[N, N]` |
 | `y` | 标量 |
 
@@ -128,7 +128,7 @@ logits = model(
 
 每个受试者对齐上述字段即可：
 
-1. `X` ← fMRI 功能连接（或由其得到的节点特征）  
+1. `X \in \mathbb{R}^{N \times C_0}` ← 各脑区 fMRI 功能连接特征（行 = 脑区）  
 2. DTI 结构边拆成 intra / inter 的 `A` 与 `E`  
 3. 长度 `N` 的左右半球掩码  
 4. 受试者级标签 `y`  
