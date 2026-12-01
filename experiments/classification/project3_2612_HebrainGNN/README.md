@@ -133,7 +133,13 @@ logits = model(
 3. 长度 `N` 的左右半球掩码  
 4. 受试者级标签 `y`  
 
-当前 `dataset_name=synthetic` 只按该形状随机造数；实现真实 loader 后改 `dataset_name` 并在 `trainer/data.py` 接通即可。
+当前可用：
+
+- `dataset_name=synthetic`：按该形状随机造数（冒烟）
+- `dataset_name=andi41`：读 project_3 / ADNI 的 `andi41_dfsc_train.npz`
+  - `X` ← 各段 FC 平均后的行向量（`C0=N=116`）
+  - `A/E_*` ← SC 按 AAL 左右半球拆成 intra / inter
+  - Vermis 并入左半球掩码，避免中线边被丢弃
 
 ---
 
@@ -143,7 +149,16 @@ logits = model(
 
 ```bash
 # 快速冒烟（synthetic 数据，Stage1+Stage2 各 1 epoch）
+# Windows base：/f/Pydata/anacondai/python.exe experiments/.../train.py ...
 conda run -n py312 python experiments/classification/project3_2612_HebrainGNN/train.py -m hebraingnn --quick
+
+# andi41 真实数据短跑（不要加 --quick，以免把 N 改成 40）
+/f/Pydata/anacondai/python.exe experiments/classification/project3_2612_HebrainGNN/train.py -m hebraingnn \
+  -n andi41_smoke_V1 --epochs 2 \
+  --set dataset.dataset_name=andi41 \
+  --set dataset.data_dir=F:/MRI/project_3/connectome \
+  --set dataset.batch_size=4 \
+  --set train.stage1_epochs=2
 
 # Stage2 冻结编码器
 conda run -n py312 python experiments/classification/project3_2612_HebrainGNN/train.py -m hebraingnn --quick \

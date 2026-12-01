@@ -17,7 +17,7 @@ import torch
 import torch.nn as nn
 
 from .config import ROOT
-from .data import build_datamodule
+from .data import build_datamodule, sync_andi41_dataset_dims
 from .metrics import compute_classification_metrics
 from .models import build_model
 from .optim import build_optimizer
@@ -96,6 +96,15 @@ class TwoStageTrainer:
         mode = resolve_train_mode(train_cfg)
         seed = int(train_cfg.get("seed", 0))
         torch.manual_seed(seed)
+
+        ds_name = str(cfg.get("dataset", {}).get("dataset_name", "")).lower()
+        if ds_name in {"andi41", "andi41_dfsc", "real_andi41"}:
+            npz_path = sync_andi41_dataset_dims(cfg)
+            print(
+                f"[data] andi41 npz={npz_path} "
+                f"N={cfg['dataset']['num_nodes']} C0={cfg['dataset']['in_channels']} "
+                f"classes={cfg['dataset']['num_classes']}"
+            )
 
         config_path = Path(self.recorder.run_dir) / "config.json"
         config_path.write_text(

@@ -13,9 +13,10 @@ name = ""
 description = ""
 
 [dataset]
-# synthetic：随机异构脑网络冒烟；real：待接通真实 DTI/fMRI
+# synthetic：随机异构脑网络冒烟；andi41：project_3 DFSC npz（SC+分段FC）
 dataset_name = "synthetic"
-data_dir = ""
+data_dir = ""                  # andi41：目录或直接指向 .npz；空则自动搜索
+data_file = "andi41_dfsc_train.npz"
 num_classes = 2
 num_nodes = 90
 in_channels = 64
@@ -23,6 +24,10 @@ batch_size = 8
 num_workers = 0
 num_samples = 32               # synthetic 数据集大小
 train_ratio = 1.0              # Fig.6：训练集子采样比例（0.5–0.9）
+val_ratio = 0.15               # andi41 分层划分
+test_ratio = 0.15
+fc_feature = "mean"            # andi41：mean|last（FC 段 → 节点特征行）
+edge_thresh = 0.0              # SC 边二值化阈值
 label_noise = 0.15             # synthetic 标签噪声
 augment = false
 
