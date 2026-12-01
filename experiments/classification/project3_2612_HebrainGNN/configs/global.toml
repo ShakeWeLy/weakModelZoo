@@ -22,6 +22,8 @@ in_channels = 64
 batch_size = 8
 num_workers = 0
 num_samples = 32               # synthetic 数据集大小
+train_ratio = 1.0              # Fig.6：训练集子采样比例（0.5–0.9）
+label_noise = 0.15             # synthetic 标签噪声
 augment = false
 
 [hyperparameters]
@@ -38,11 +40,13 @@ seed = 1234
 amp = false
 grad_clip_norm = 0.0
 limit_batches = 0
-pretraining = true             # 开关：Stage1 对比预训练
+# mode: full=预训练+微调 | scratch=不预训练 | ssl=预训练+逻辑回归（Table2）
+mode = "full"
+pretraining = true             # 兼容旧开关；优先以 mode 为准
 stage1_epochs = 10
-freeze_encoders = false        # Stage2 是否冻结 HBN/UCN
+freeze_encoders = false        # Stage2 是否冻结 HBN/UCN（仅 full）
 neg_k = 8                      # 对比负采样数 K
-track_ems = true               # 开关：按 epoch 记录 EMS（公式11 / Fig.5）
+track_ems = false              # 开关：按 epoch 记录 EMS（公式11 / Fig.5）
 early_stopping = false
 early_stopping_patience = 30
 early_stopping_min_delta = 0.0

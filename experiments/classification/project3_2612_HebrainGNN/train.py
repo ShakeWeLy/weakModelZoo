@@ -3,8 +3,9 @@
 用法（在仓库根目录执行）::
 
     conda run -n py312 python experiments/classification/project3_2612_HebrainGNN/train.py -m hebraingnn --quick
-    conda run -n py312 python experiments/classification/project3_2612_HebrainGNN/train.py -m hebraingnn --quick --set train.freeze_encoders=true
-    conda run -n py312 python experiments/classification/project3_2612_HebrainGNN/train.py -m hebraingnn --init-only
+    conda run -n py312 python experiments/classification/project3_2612_HebrainGNN/train.py -m hebraingnn_scratch --quick
+    conda run -n py312 python experiments/classification/project3_2612_HebrainGNN/train.py -m hebraingnn_ssl --quick
+    conda run -n py312 python experiments/classification/project3_2612_HebrainGNN/train.py -m hebraingnn --quick --set dataset.train_ratio=0.5
 
 结果路径::
 

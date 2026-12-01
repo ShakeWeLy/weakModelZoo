@@ -1,0 +1,34 @@
+# HebrainGNN-Scratch：不预训练，直接监督训练（Table2 / Fig.6 蓝线）
+
+[experiments]
+name = "001_HebrainGNN_scratch_V1"
+description = "2026-12-01 | HebrainGNN-Scratch | no pretrain | supervised only"
+
+[model]
+arch = "hebraingnn"
+display_name = "HebrainGNN_scratch"
+
+[model.params]
+hidden_dim = 64
+num_hbn_layers = 2
+num_edge_type = 2
+sgc_k = 2
+num_paths = 2
+dropout = 0.5
+residual_outside_act = true
+use_sparse_ucn = false
+homogeneous = false
+
+[train]
+mode = "scratch"
+pretraining = false
+track_ems = false
+
+[dataset]
+dataset_name = "synthetic"
+num_classes = 2
+
+[quick.model.params]
+hidden_dim = 32
+num_hbn_layers = 2
+sgc_k = 1

@@ -106,3 +106,23 @@ conda run -n py312 python experiments/classification/project3_2612_HebrainGNN/vi
 conda run -n py312 python experiments/classification/project3_2612_HebrainGNN/visualize_fig5.py \
   --hetero-run fig5_hetero_quick_V1 --homo-run fig5_homo_quick_V1
 ```
+
+---
+
+## Fig.6 / Table2（预训练消融）
+
+| Setting | 含义 | 配置 |
+| --- | --- | --- |
+| HebrainGNN | 预训练 + 微调 | `-m hebraingnn --set train.mode=full` |
+| HebrainGNN-Scratch | 不预训练 | `-m hebraingnn_scratch` |
+| HebrainGNN-SSL | 预训练 + 逻辑回归探针 | `-m hebraingnn_ssl` |
+
+Fig.6：横轴 `train_ratio` 0.5–0.9，左 F1 / 右 AUC；红=full，蓝=scratch；阴影为差距并标注相对提升率。
+
+```bash
+# Fig.6 + Table2 冒烟
+conda run -n py312 python experiments/classification/project3_2612_HebrainGNN/visualize_fig6.py --quick
+
+# 只画 Fig.6
+conda run -n py312 python experiments/classification/project3_2612_HebrainGNN/visualize_fig6.py --quick --skip-table2
+```

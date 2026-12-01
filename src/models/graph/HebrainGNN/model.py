@@ -154,3 +154,20 @@ class HebrainGNN(nn.Module):
             p.requires_grad = trainable
         for p in self.ucn.parameters():
             p.requires_grad = trainable
+
+    @torch.no_grad()
+    def extract_ssl_features(
+        self,
+        x: torch.Tensor,
+        adj_list: list[torch.Tensor],
+        edge_weight_list: list[torch.Tensor],
+        mask_left: torch.Tensor,
+        mask_right: torch.Tensor,
+        *,
+        adj_inter: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        """SSL 线性探针用图级表征：mean(Z) ‖ mean(H^Φ) → [B, 2d]。"""
+        Z, _, H_phi = self.encode(
+            x, adj_list, edge_weight_list, mask_left, mask_right, adj_inter=adj_inter
+        )
+        return torch.cat([Z.mean(dim=1), H_phi.mean(dim=1)], dim=-1)

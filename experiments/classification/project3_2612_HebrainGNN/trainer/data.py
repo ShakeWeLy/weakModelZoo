@@ -1,11 +1,14 @@
-"""数据模块：当前提供 synthetic 异构脑网络；真实 DTI/fMRI 待接通。"""
+"""数据模块：当前提供 synthetic 异构脑网络；真实 DTI/fMRI 待接通。
+
+支持 ``dataset.train_ratio``（Fig.6）：按比例子采样训练集。
+"""
 
 from __future__ import annotations
 
 from typing import Any, Mapping
 
 import torch
-from torch.utils.data import DataLoader, Dataset
+from torch.utils.data import DataLoader, Dataset, Subset
 
 
 def make_synthetic_batch(
@@ -16,8 +19,12 @@ def make_synthetic_batch(
     num_classes: int = 2,
     device: torch.device | str = "cpu",
     seed: int = 0,
+    label_noise: float = 0.15,
 ) -> dict[str, torch.Tensor | list[torch.Tensor]]:
-    """构造单个随机 batch（冒烟 / 形状校验）。"""
+    """构造单个随机 batch。
+
+    标签与「跨半球边密度 + 特征均值」弱相关，便于 Fig.6 冒烟时看出预训练增益。
+    """
     g = torch.Generator(device="cpu").manual_seed(seed)
     device = torch.device(device)
 
@@ -48,7 +55,15 @@ def make_synthetic_batch(
 
     E_intra = A_intra * torch.rand(B, N, N, generator=g)
     E_inter = A_inter * torch.rand(B, N, N, generator=g)
-    y = torch.randint(0, num_classes, (B,), generator=g)
+
+    # 弱监督信号（供 Fig.6 冒烟）：跨半球边密度 + 特征均值
+    # 注意：单样本构造时不能用 batch 内 median（恒为该类内唯一值）
+    inter_den = A_inter.flatten(1).sum(dim=1) / float(max(N * N, 1))  # [B]
+    feat_mu = X.mean(dim=(1, 2))
+    score = 1.5 * inter_den + 0.35 * feat_mu
+    y = torch.zeros(B, dtype=torch.long)
+    # 占位；真正阈值在 Dataset 级完成（见 SyntheticBrainGraphDataset）
+    _ = score, label_noise, num_classes
 
     return {
         "X": X.to(device),
@@ -57,6 +72,7 @@ def make_synthetic_batch(
         "mask_left": mask_left.to(device),
         "mask_right": mask_right.to(device),
         "y": y.to(device),
+        "score": score.to(device),
     }
 
 
@@ -70,6 +86,7 @@ class SyntheticBrainGraphDataset(Dataset):
         in_channels: int,
         num_classes: int = 2,
         seed: int = 0,
+        label_noise: float = 0.15,
     ):
         self.num_samples = num_samples
         self.num_nodes = num_nodes
@@ -84,8 +101,8 @@ class SyntheticBrainGraphDataset(Dataset):
         self.mask_left = mask_left
         self.mask_right = mask_right
 
-        # 预生成，保证可复现
         batches = []
+        scores = []
         for i in range(num_samples):
             one = make_synthetic_batch(
                 1,
@@ -93,6 +110,7 @@ class SyntheticBrainGraphDataset(Dataset):
                 in_channels,
                 num_classes=num_classes,
                 seed=seed + i + 1,
+                label_noise=label_noise,
             )
             batches.append(
                 {
@@ -101,9 +119,30 @@ class SyntheticBrainGraphDataset(Dataset):
                     "A_inter": one["adj_list"][1].squeeze(0),
                     "E_intra": one["edge_weight_list"][0].squeeze(0),
                     "E_inter": one["edge_weight_list"][1].squeeze(0),
-                    "y": one["y"].squeeze(0),
                 }
             )
+            scores.append(float(one["score"].squeeze(0).item()))
+
+        # 全库中位数阈值 → 二分类，再加标签噪声（保证两类都有）
+        score_t = torch.tensor(scores, dtype=torch.float32)
+        if num_classes == 2:
+            thr = score_t.median()
+            y_all = (score_t > thr).long()
+            # 若偶然单类，强制按分数排序切一半
+            if int(y_all.unique().numel()) < 2 and num_samples >= 2:
+                order = torch.argsort(score_t)
+                y_all = torch.zeros(num_samples, dtype=torch.long)
+                y_all[order[num_samples // 2 :]] = 1
+            if label_noise > 0:
+                g = torch.Generator().manual_seed(seed + 99)
+                flip = torch.rand(num_samples, generator=g) < label_noise
+                y_all = torch.where(flip, 1 - y_all, y_all)
+        else:
+            g = torch.Generator().manual_seed(seed + 99)
+            y_all = torch.randint(0, num_classes, (num_samples,), generator=g)
+
+        for i, b in enumerate(batches):
+            b["y"] = y_all[i]
         self.samples = batches
 
     def __len__(self) -> int:
@@ -113,7 +152,11 @@ class SyntheticBrainGraphDataset(Dataset):
         return self.samples[idx]
 
 
-def collate_brain_graphs(batch: list[dict[str, torch.Tensor]], mask_left: torch.Tensor, mask_right: torch.Tensor) -> dict:
+def collate_brain_graphs(
+    batch: list[dict[str, torch.Tensor]],
+    mask_left: torch.Tensor,
+    mask_right: torch.Tensor,
+) -> dict:
     return {
         "X": torch.stack([b["X"] for b in batch], dim=0),
         "adj_list": [
@@ -128,6 +171,15 @@ def collate_brain_graphs(batch: list[dict[str, torch.Tensor]], mask_left: torch.
         "mask_right": mask_right,
         "y": torch.stack([b["y"] for b in batch], dim=0),
     }
+
+
+def _subset_indices(n: int, ratio: float, seed: int) -> list[int]:
+    """按 ratio 子采样下标（至少 1 个）。"""
+    ratio = float(max(min(ratio, 1.0), 1e-6))
+    k = max(1, int(round(n * ratio)))
+    g = torch.Generator().manual_seed(seed)
+    perm = torch.randperm(n, generator=g).tolist()
+    return perm[:k]
 
 
 def build_dataloader(cfg: Mapping[str, Any], *, split: str = "train") -> DataLoader:
@@ -151,13 +203,28 @@ def build_dataloader(cfg: Mapping[str, Any], *, split: str = "train") -> DataLoa
         in_channels=int(ds_cfg.get("in_channels", 64)),
         num_classes=int(ds_cfg.get("num_classes", 2)),
         seed=seed,
+        label_noise=float(ds_cfg.get("label_noise", 0.15)),
     )
+
+    # Fig.6：仅对 train split 按 train_ratio 子采样
+    if split == "train":
+        ratio = float(ds_cfg.get("train_ratio", 1.0))
+        if ratio < 1.0:
+            idxs = _subset_indices(len(dataset), ratio, seed=seed + 7)
+            dataset_for_loader: Dataset = Subset(dataset, idxs)
+        else:
+            dataset_for_loader = dataset
+    else:
+        dataset_for_loader = dataset
+
+    # Subset 需从底层拿 mask
+    base = dataset
     return DataLoader(
-        dataset,
+        dataset_for_loader,
         batch_size=int(ds_cfg.get("batch_size", 8)),
         shuffle=(split == "train"),
         num_workers=int(ds_cfg.get("num_workers", 0)),
-        collate_fn=lambda b: collate_brain_graphs(b, dataset.mask_left, dataset.mask_right),
+        collate_fn=lambda b: collate_brain_graphs(b, base.mask_left, base.mask_right),
     )
 
 
@@ -165,4 +232,5 @@ def build_datamodule(cfg: Mapping[str, Any]) -> dict[str, DataLoader]:
     return {
         "train": build_dataloader(cfg, split="train"),
         "val": build_dataloader(cfg, split="val"),
+        "test": build_dataloader(cfg, split="test"),
     }
