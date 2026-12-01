@@ -18,6 +18,7 @@ num_paths = 2
 dropout = 0.5
 residual_outside_act = true   # 公式(1)：W_o 在激活外
 use_sparse_ucn = false
+homogeneous = false           # Fig.5 左列：异构边类型独立参数
 
 [dataset]
 dataset_name = "synthetic"
@@ -25,5 +26,5 @@ num_classes = 2
 
 [quick.model.params]
 hidden_dim = 32
-num_hbn_layers = 1
+num_hbn_layers = 2            # Fig.5 需要两层
 sgc_k = 1

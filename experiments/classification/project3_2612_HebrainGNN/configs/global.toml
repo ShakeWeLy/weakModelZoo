@@ -42,6 +42,7 @@ pretraining = true             # 开关：Stage1 对比预训练
 stage1_epochs = 10
 freeze_encoders = false        # Stage2 是否冻结 HBN/UCN
 neg_k = 8                      # 对比负采样数 K
+track_ems = true               # 开关：按 epoch 记录 EMS（公式11 / Fig.5）
 early_stopping = false
 early_stopping_patience = 30
 early_stopping_min_delta = 0.0

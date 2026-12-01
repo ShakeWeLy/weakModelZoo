@@ -83,3 +83,26 @@ conda run -n py312 python experiments/classification/project3_2612_HebrainGNN/an
 | (2) UCN | `src/models/graph/HebrainGNN/UCN.py` |
 | (6)(7) 对比预训练 | `src/loss/self_supervised/InfoNCE.py` → `MIContrastiveLoss` |
 | (8)(9)(10) 读出+分类 | `src/models/graph/HebrainGNN/model.py` → `HebrainGNN` |
+| (11) EMS / Fig.5 | `src/models/graph/HebrainGNN/ems.py` + `visualize_fig5.py` |
+
+---
+
+## Fig.5（EMS）
+
+\[
+EMS_r=\frac1T\sum_{t=1}^T\frac1N\sum_{i=1}^N z_i^r
+\]
+
+- `z_i^r`：节点 \(i\) 在边类型 \(r\) 下 head 输出的通道均值绝对值  
+- 左列异构 `hebraingnn`，右列同构 `hebraingnn_homo`（边类型共享 head）  
+- 红=Inter，蓝=Intra；阴影为受试者间 std  
+- 训练时 `train.track_ems=true` 会写入 `ems_history.json`
+
+```bash
+# 一键冒烟出图
+conda run -n py312 python experiments/classification/project3_2612_HebrainGNN/visualize_fig5.py --quick
+
+# 或指定已有 run
+conda run -n py312 python experiments/classification/project3_2612_HebrainGNN/visualize_fig5.py \
+  --hetero-run fig5_hetero_quick_V1 --homo-run fig5_homo_quick_V1
+```

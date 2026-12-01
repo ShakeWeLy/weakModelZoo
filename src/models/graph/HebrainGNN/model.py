@@ -65,11 +65,13 @@ class HebrainGNN(nn.Module):
         *,
         residual_outside_act: bool = True,
         use_sparse_ucn: bool = False,
+        homogeneous: bool = False,
     ):
         super().__init__()
         self.num_nodes = num_nodes
         self.hidden_dim = hidden_dim
         self.num_paths = num_paths
+        self.homogeneous = homogeneous
 
         self.hbn = HBN(
             in_channels,
@@ -77,6 +79,7 @@ class HebrainGNN(nn.Module):
             num_edge_type=num_edge_type,
             num_layers=num_hbn_layers,
             residual_outside_act=residual_outside_act,
+            homogeneous=homogeneous,
         )
         self.ucn = UCNEncoder(
             hidden_dim,

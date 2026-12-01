@@ -17,6 +17,15 @@ from .models import build_model
 from .optim import build_optimizer
 
 
+def _record_ems(model, loader, device, *, limit: int, stage: str, epoch: int) -> dict:
+    from src.models.graph.HebrainGNN.ems import evaluate_ems_loader  # noqa: WPS433
+
+    stats = evaluate_ems_loader(
+        model, loader, device, limit_batches=limit, move_batch=_move_batch
+    )
+    return {"stage": stage, "epoch": epoch, "layers": stats["layers"]}
+
+
 def resolve_device(requested: str | None = None) -> torch.device:
     req = (requested or "cuda").lower()
     if req.startswith("cuda") and torch.cuda.is_available():
@@ -70,8 +79,15 @@ class TwoStageTrainer:
         mi_loss = MIContrastiveLoss(hidden_dim, K=int(train_cfg.get("neg_k", 8))).to(self.device)
         ce = nn.CrossEntropyLoss()
 
-        history: dict[str, list] = {"stage1_loss": [], "stage2_train": [], "stage2_val": []}
+        history: dict[str, list] = {
+            "stage1_loss": [],
+            "stage2_train": [],
+            "stage2_val": [],
+            "ems": [],  # 公式(11) Fig.5
+        }
         limit = int(train_cfg.get("limit_batches", 0) or 0)
+        track_ems = bool(train_cfg.get("track_ems", True))
+        ems_epoch_global = 0
 
         # ---------- Stage 1 ----------
         if bool(train_cfg.get("pretraining", True)):
@@ -103,7 +119,20 @@ class TwoStageTrainer:
                     losses.append(float(loss.item()))
                 mean_l = sum(losses) / max(len(losses), 1)
                 history["stage1_loss"].append(mean_l)
-                print(f"[Stage1] epoch {ep + 1}/{stage1_epochs}  L={mean_l:.4f}")
+                ems_epoch_global += 1
+                if track_ems:
+                    ems_rec = _record_ems(
+                        model, train_loader, self.device, limit=limit, stage="stage1", epoch=ems_epoch_global
+                    )
+                    history["ems"].append(ems_rec)
+                    l0 = ems_rec["layers"][0] if ems_rec["layers"] else {}
+                    print(
+                        f"[Stage1] epoch {ep + 1}/{stage1_epochs}  L={mean_l:.4f}  "
+                        f"EMS_intra={l0.get('intra', {}).get('mean', float('nan')):.4f}  "
+                        f"EMS_inter={l0.get('inter', {}).get('mean', float('nan')):.4f}"
+                    )
+                else:
+                    print(f"[Stage1] epoch {ep + 1}/{stage1_epochs}  L={mean_l:.4f}")
 
             torch.save(
                 {
@@ -156,6 +185,12 @@ class TwoStageTrainer:
             val_metrics = self._evaluate(model, val_loader, ce, limit=limit)
             history["stage2_train"].append({"loss": train_loss})
             history["stage2_val"].append(val_metrics)
+            ems_epoch_global += 1
+            if track_ems:
+                ems_rec = _record_ems(
+                    model, train_loader, self.device, limit=limit, stage="stage2", epoch=ems_epoch_global
+                )
+                history["ems"].append(ems_rec)
             print(
                 f"[Stage2] epoch {ep + 1}/{stage2_epochs}  "
                 f"train_loss={train_loss:.4f}  val_loss={val_metrics.get('loss', float('nan')):.4f}  "
@@ -187,11 +222,18 @@ class TwoStageTrainer:
             },
             "freeze_encoders": freeze,
             "pretraining": bool(train_cfg.get("pretraining", True)),
+            "homogeneous": bool(getattr(model, "homogeneous", False)),
+            "ems_epochs": len(history["ems"]),
         }
         (Path(self.recorder.run_dir) / "history.json").write_text(
             json.dumps(history, indent=2, ensure_ascii=False) + "\n",
             encoding="utf-8",
         )
+        if history["ems"]:
+            (Path(self.recorder.run_dir) / "ems_history.json").write_text(
+                json.dumps(history["ems"], indent=2, ensure_ascii=False) + "\n",
+                encoding="utf-8",
+            )
         self.recorder.update_summary(**summary)
         print(f"[done] run_dir={self.recorder.run_dir}")
         return summary
