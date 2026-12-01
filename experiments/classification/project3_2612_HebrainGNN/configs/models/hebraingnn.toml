@@ -1,0 +1,29 @@
+# HebrainGNN：异构脑网络多模态学习（HBN + UCN + 对比预训练 + 读出分类）
+# 源码：src/models/graph/HebrainGNN/
+
+[experiments]
+name = "001_HebrainGNN_V1"
+description = "2026-12-01 | HebrainGNN | HBN+UCN contrastive pretrain + readout MLP"
+
+[model]
+arch = "hebraingnn"
+display_name = "HebrainGNN"   # 结果目录：runs/HebrainGNN/<name>/
+
+[model.params]
+hidden_dim = 64
+num_hbn_layers = 2
+num_edge_type = 2
+sgc_k = 2
+num_paths = 2
+dropout = 0.5
+residual_outside_act = true   # 公式(1)：W_o 在激活外
+use_sparse_ucn = false
+
+[dataset]
+dataset_name = "synthetic"
+num_classes = 2
+
+[quick.model.params]
+hidden_dim = 32
+num_hbn_layers = 1
+sgc_k = 1

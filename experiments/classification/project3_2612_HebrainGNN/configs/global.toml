@@ -1,0 +1,67 @@
+# 全局配置：所有模型共享。configs/models/<model>.toml 中的同名键会覆盖这里的值。
+# 合并顺序: global → model → global.[quick] → model.[quick]（仅 --quick）→ CLI --epochs / --set
+#
+# 布局：
+#   结果根目录 = <project>/runs/<display_name>/
+#   单次实验   = runs/<display_name>/<seq>_<tag>_V<n>/
+#   experiments.name 默认 = <seq>_<tag>_V1（不含日期；日期写在 description 开头）
+
+[experiments]
+runs_dir = "runs"
+date = ""
+name = ""
+description = ""
+
+[dataset]
+# synthetic：随机异构脑网络冒烟；real：待接通真实 DTI/fMRI
+dataset_name = "synthetic"
+data_dir = ""
+num_classes = 2
+num_nodes = 90
+in_channels = 64
+batch_size = 8
+num_workers = 0
+num_samples = 32               # synthetic 数据集大小
+augment = false
+
+[hyperparameters]
+optimizer = "adam"
+learning_rate = 0.001
+weight_decay = 0.0
+momentum = 0.9
+num_epochs = 50                # Stage2 监督轮数（Stage1 见 train.stage1_epochs）
+lr_scheduler = "none"
+
+[train]
+device = "cuda"
+seed = 1234
+amp = false
+grad_clip_norm = 0.0
+limit_batches = 0
+pretraining = true             # 开关：Stage1 对比预训练
+stage1_epochs = 10
+freeze_encoders = false        # Stage2 是否冻结 HBN/UCN
+neg_k = 8                      # 对比负采样数 K
+early_stopping = false
+early_stopping_patience = 30
+early_stopping_min_delta = 0.0
+tensorboard = true
+
+[test]
+device = "cuda"
+checkpoint = "best"
+splits = ["val", "test"]
+save_predictions = false
+
+[quick.hyperparameters]
+num_epochs = 1
+
+[quick.dataset]
+batch_size = 4
+num_nodes = 40
+num_samples = 8
+
+[quick.train]
+stage1_epochs = 1
+limit_batches = 2
+device = "cpu"
