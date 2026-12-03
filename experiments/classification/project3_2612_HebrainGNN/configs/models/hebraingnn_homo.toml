@@ -1,0 +1,30 @@
+# HebrainGNN 同构对照（Fig.5 右列 Homogeneous graph mode）
+# HBN 所有边类型共享同一套 head 参数；仍按 intra/inter 边子集分别算 EMS。
+
+[experiments]
+name = "001_HebrainGNN_homo_V1"
+description = "2026-12-01 | HebrainGNN homogeneous ablation | shared HBN head | Fig.5 right"
+
+[model]
+arch = "hebraingnn_homo"
+display_name = "HebrainGNN_homo"
+
+[model.params]
+hidden_dim = 64
+num_hbn_layers = 2
+num_edge_type = 2
+sgc_k = 2
+num_paths = 2
+dropout = 0.5
+residual_outside_act = true
+use_sparse_ucn = false
+homogeneous = true
+
+[dataset]
+dataset_name = "synthetic"
+num_classes = 2
+
+[quick.model.params]
+hidden_dim = 32
+num_hbn_layers = 2
+sgc_k = 1
