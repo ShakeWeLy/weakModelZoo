@@ -39,7 +39,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--device", default=None, help="覆盖 train.device")
     parser.add_argument("--set", dest="overrides", action="append", default=[], metavar="KEY=VALUE",
                         help="任意覆盖，如 --set dataset.batch_size=8 --set model.params.variant=m")
-    parser.add_argument("--analyze", action="store_true", help="训练结束后用 checkpoint 运行 analyze")
+    parser.add_argument("--analyze", action="store_true", help="训练结束后分析 best checkpoint 的特征冗余")
     return parser.parse_args()
 
 
@@ -79,9 +79,9 @@ def main() -> None:
         recorder.close_logger()
 
     if args.analyze:
-        from analyze import run_analysis
+        from analyze_features import analyze_run
 
-        run_analysis(recorder.run_dir, device=device)
+        analyze_run(recorder.run_dir, device=device)
 
 
 if __name__ == "__main__":
