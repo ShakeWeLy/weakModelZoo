@@ -22,6 +22,6 @@ def build_criterion(cfg: Mapping[str, Any], model: nn.Module, img_size: int) -> 
         "sgc_yolov5_stdbackbone",
     }:
         return YOLOv5Loss(model.detect, hyp, img_size)
-    if arch == "yolov8":
+    if arch in {"yolov8", "yolo11"}:
         return YOLOv8Loss(model.detect, hyp, img_size)
     raise ValueError(f"未知 arch 的损失: {arch}")
