@@ -1,0 +1,19 @@
+# YOLO11s 普通模型，随机种子 42。
+
+[experiments]
+name = "2026-12-05_001_YOLO11s_seed42_V1"
+description = "2026-12-05 | YOLO11s | seed=42 | Det_Fly | 50 epochs"
+
+[model]
+arch = "yolo11"
+display_name = "YOLO11"
+
+[model.params]
+variant = "s"
+reg_max = 16
+
+[hyperparameters]
+num_epochs = 50
+
+[train]
+seed = 42

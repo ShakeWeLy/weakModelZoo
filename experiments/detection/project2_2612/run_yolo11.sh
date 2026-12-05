@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 普通 YOLO11s 训练，默认复用 project2_2611 / YOLOv5 的 Det_Fly 数据集。
+# 普通 YOLO11s 三 seed 训练，默认复用 project2_2611 / YOLOv5 的 Det_Fly 数据集。
 #
 # 用法（仓库根目录）：
 #   bash experiments/detection/project2_2612/run_yolo11.sh
@@ -21,15 +21,21 @@ case "$(uname -s)" in
     ;;
 esac
 
-MODEL="yolo11s"
-echo "========================================"
-echo "[$(date '+%F %T')] start: $MODEL"
-echo "data: $DATA_DIR"
-echo "========================================"
+MODELS=(yolo11s_seed42 yolo11s_seed43 yolo11s_seed44)
 
-"$PYTHON_BIN" experiments/detection/project2_2612/train.py \
-  -m "$MODEL" \
-  "${EXTRA_ARGS[@]}" \
-  "$@"
+for model in "${MODELS[@]}"; do
+  echo "========================================"
+  echo "[$(date '+%F %T')] start: $model"
+  echo "data: $DATA_DIR"
+  echo "========================================"
 
-echo "[$(date '+%F %T')] done: $MODEL"
+  "$PYTHON_BIN" experiments/detection/project2_2612/train.py \
+    -m "$model" \
+    "${EXTRA_ARGS[@]}" \
+    "$@"
+
+  echo "[$(date '+%F %T')] done: $model"
+  echo
+done
+
+echo "YOLO11s 三 seed 训练队列完成。"
