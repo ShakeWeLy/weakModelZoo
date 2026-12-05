@@ -13,4 +13,4 @@ variant = "s"
 reg_max = 16
 
 [hyperparameters]
-num_epochs = 300
+num_epochs = 50
