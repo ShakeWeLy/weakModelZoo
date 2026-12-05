@@ -51,3 +51,42 @@ class C3k2(nn.Module):
         y = list(self.cv1(x).chunk(2, 1))
         y.extend(m(y[-1]) for m in self.m)
         return self.cv2(torch.cat(y, 1))
+
+
+class Attention(nn.Module):
+    """Attention module."""
+    def __init__(self, c1: int, c2: int, heads: int = 2) -> None:
+        super().__init__()
+        self.qkv_c2_rate = [1, 1, 2]
+        self.qkv_c_list = [c2//sum(self.qkv_c2_rate)*self.qkv_c2_rate[i] for i in range(len(self.qkv_c2_rate))]
+        self.heads = heads
+        self.dim_head = c2 // heads 
+        if self.dim_head * heads != c2:
+            raise ValueError(f"c2 must be divisible by heads: {c2} % {heads} != 0")
+        self.qkv = Conv(c1, sum(self.qkv_c_list), 1, 1)
+        self.scale = self.dim_head ** -0.5
+        self.cv_residual = Conv(self.qkv_c_list[2], c1, 3, 1)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        b, c, h, w = x.shape
+        qkv = self.qkv(x).reshape(b, self.heads, self.dim_head, h * w).permute(0, 1, 3, 2).contiguous()  # 忘记把dim_head放到最后
+        # print(qkv.shape)
+        q, k, v = qkv.split([i//self.heads for i in self.qkv_c_list], dim=-1)  # [b, heads, h * w, dim_head']
+        # print("q.shape:", q.shape)
+        # print("k.shape:", k.shape)
+        # print("v.shape:", v.shape)
+        v_residual = v.clone().reshape(b, -1, h, w).contiguous()
+        attn = (q @ k.transpose(-2, -1)) * self.scale
+        attn = attn.softmax(dim=-1)
+        # print("attn.shape:", attn.shape)
+        # print("v.shape:", v.shape)
+        # attn_v = (attn @ v).reshape(b, -1, h, w) # [b, heads * dim_head', h * w]  这里好像有问题， 要先permute一下
+        attn_v = (attn @ v)
+        # print("attn_v.shape:", attn_v.shape)
+        attn_v = attn_v.permute(0, 1, 3, 2).reshape(b, -1, h*w).view(b, -1, h, w).contiguous() # woc 写的好丑啊
+        return self.cv_residual(v_residual) + attn_v
+
+if __name__ == "__main__":
+    x = torch.randn(1, 32, 32, 32)
+    attention = Attention(32, 64)
+    print(attention(x).shape)
