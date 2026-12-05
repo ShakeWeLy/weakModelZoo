@@ -74,9 +74,14 @@ def main() -> None:
     device = resolve_device(cfg["train"].get("device"))
     recorder = RunRecorder.create(runs_root, name, cfg, overwrite=overwrite)
     try:
-        Trainer(cfg, recorder, device).fit()
+        result = Trainer(cfg, recorder, device).fit()
     finally:
         recorder.close_logger()
+
+    # Trainer records KeyboardInterrupt as an interrupted run and returns normally.
+    # Propagate a nonzero exit status so multi-seed shell queues stop on Ctrl+C.
+    if result.get("status") == "interrupted":
+        raise SystemExit(130)
 
     if args.analyze:
         from analyze_features import analyze_run

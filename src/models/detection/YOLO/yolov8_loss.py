@@ -46,7 +46,10 @@ class YOLOv8Loss(nn.Module):
         self.stride = detect.stride
         self.img_size = img_size
         self.box_gain = float(hyp.get("box", 7.5))
-        self.cls_gain = float(hyp.get("cls", 0.5))
+        # Match YOLOv5/Ultralytics gain scaling: classification loss scales with nc/80.
+        # Without this, a one-class dataset applies 80x too much cls gradient and
+        # can drive every class logit negative, leaving TAL with no useful positives.
+        self.cls_gain = float(hyp.get("cls", 0.5)) * (self.nc / 80.0)
         self.dfl_gain = float(hyp.get("dfl", 1.5))
         self.bce = nn.BCEWithLogitsLoss(reduction="none")
         self.assigner = TaskAlignedAssigner(

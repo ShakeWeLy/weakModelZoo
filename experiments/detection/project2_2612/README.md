@@ -2,6 +2,10 @@
 
 本实验复用仓库 YOLO 检测数据、criterion、验证器、EMA、checkpoint 与记录流程。YOLO11 使用 C3k2 backbone/neck、SPPF、C2PSA 和兼容 YOLOv8 的 Task-Aligned DFL 检测头。
 
+分类损失会按 `nc / 80` 缩放：配置中的 `loss.cls = 0.5` 是基础增益，单类数据集实际使用 `0.00625`。这与 YOLOv5 的类别数缩放约定一致，避免单类任务的分类梯度过大导致分类分支塌缩。
+
+YOLO11 训练与验证固定使用 FP32：全局配置和各模型配置均设为 `train.amp = false`，因此 `autocast` 与 `GradScaler` 关闭。
+
 ## 目录
 
 ```text
