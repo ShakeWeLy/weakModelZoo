@@ -24,3 +24,6 @@ lr_final_factor = 0.01
 warmup_epochs = 3.0
 warmup_bias_lr = 0.1
 warmup_momentum = 0.8
+
+[train]
+amp = false

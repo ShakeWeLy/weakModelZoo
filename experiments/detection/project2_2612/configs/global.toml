@@ -29,7 +29,7 @@ warmup_momentum = 0.8
 
 [loss]
 box = 7.5
-cls = 0.5
+cls = 0.5                       # base gain; loss applies nc / 80 scaling (nc=1 -> effective 0.00625)
 dfl = 1.5
 tal_topk = 10
 tal_alpha = 0.5
@@ -38,7 +38,7 @@ tal_beta = 6.0
 [train]
 device = "cuda"
 seed = 42
-amp = true
+amp = false                    # YOLO11 训练/验证固定使用 FP32，关闭 autocast 与 GradScaler
 grad_clip_norm = 0.0
 limit_batches = 0
 ema = true
