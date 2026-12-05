@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import torch
 import torch.nn as nn
+import torch.nn.functional as F
 
 from src.models.detection.YOLO.common import Conv
 from src.models.detection.YOLO.yolov8_common import Bottleneck
@@ -110,9 +111,47 @@ class Attention(nn.Module):
         return self.cv_residual(v_residual) + attn_v
 
 
+class PSABlock(nn.Module):
+    """PSABlock: PSABlock module."""
+    def __init__(self, c1: int, heads: int = 2, shortcut: bool = True) -> None:
+        super().__init__()
+        self.attention = Attention(c1, heads)
+        self.ffn = nn.Sequential(
+            Conv(c1, c1, 1, 1),
+            Conv(c1, c1, 1, 1,act=False),
+        )
+        if shortcut:
+            self.shortcut = Conv(c1, c1, 1, 1)
+        else:
+            self.shortcut = None
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        x = self.attention(x) + x if self.shortcut else self.attention(x)
+        x = self.ffn(x) + x if self.shortcut else self.ffn(x)
+        return x
+
+
+class C2PSA(nn.Module):
+    """C2PSA: C2PSA module."""
+    def __init__(self, c1: int, heads: int = 2, shortcut: bool = True) -> None:
+        super().__init__()
+        self.cv1 = Conv(c1, c1, 1, 1)
+        self.psa1 = PSABlock(c1//2, heads, shortcut)
+        self.psa2 = PSABlock(c1//2, heads, shortcut)
+        self.cv2 = Conv(c1, c1, 1, 1)
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        x1, x2 = self.cv1(x).chunk(2, 1)
+        x1 =  self.psa2(self.psa1(x1))
+        x = torch.cat((x1, x2), 1)
+        return self.cv2(x)
 
 
 if __name__ == "__main__":
     x = torch.randn(1, 32, 32, 32)
-    attention = Attention(32, 2)
-    print(attention(x).shape)
+    # ========================test Attention========================
+    # attention = Attention(32, 2)
+    # print(attention(x).shape)
+
+    # ========================test C2PSA========================
+    c2psa = C2PSA(32, 2, shortcut=True)
+    print(c2psa(x).shape)
