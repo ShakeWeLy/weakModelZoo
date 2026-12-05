@@ -32,16 +32,16 @@ project2_2612/
 
 ```bash
 python experiments/detection/project2_2612/train.py -m yolo11s --quick
-python experiments/detection/project2_2612/train.py -m yolo11s --epochs 50
+python experiments/detection/project2_2612/train.py -m yolo11s --epochs 300
 ```
 
-普通 YOLO11s 三 seed 训练（seed 42/43/44，每组 50 epochs，数据默认复用 `data/Det_Fly`）：
+普通 YOLO11s 三 seed 训练（seed 42/43/44，每组最多 300 epochs，patience=20 早停，数据默认复用 `data/Det_Fly`）：
 
 ```bash
 bash experiments/detection/project2_2612/run_yolo11.sh
 ```
 
-脚本按 seed 顺序串行训练，也支持传入训练参数，例如 `bash experiments/detection/project2_2612/run_yolo11.sh --epochs 30`。
+脚本按 seed 顺序串行训练。学习率按 300 epochs 的上限调度；验证集 mAP50-95 连续 20 epochs 未提升时提前停止。也可传入参数覆盖上限，例如 `bash experiments/detection/project2_2612/run_yolo11.sh --epochs 100`。
 
 可用 `--set dataset.data_dir=/path/to/data` 覆盖数据目录，或用 `--set model.params.variant=n` 切换规模（n/s/m/l/x）。`--quick` 使用 CPU、1 epoch 和每 epoch 两个 batch，适合检查数据与训练链路。
 

@@ -2,7 +2,7 @@
 
 [experiments]
 name = "2026-12-05_003_YOLO11s_seed44_V1"
-description = "2026-12-05 | YOLO11s | seed=44 | Det_Fly | 50 epochs"
+description = "2026-12-05 | YOLO11s | seed=44 | Det_Fly | max 300 epochs + early stopping"
 
 [model]
 arch = "yolo11"
@@ -17,7 +17,7 @@ optimizer = "sgd"
 learning_rate = 0.01
 momentum = 0.937
 weight_decay = 0.0005
-num_epochs = 50
+num_epochs = 300
 lr_scheduler = "linear"
 lr_final_factor = 0.01
 warmup_epochs = 3.0
