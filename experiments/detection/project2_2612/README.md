@@ -9,6 +9,7 @@ project2_2612/
 ├── README.md
 ├── train.py
 ├── analyze_features.py          # 通用特征工具驱动的 YOLO11 特征分析
+├── analyze_cost.py              # 模块参数量、FLOPs 估算和三轮延迟
 ├── configs/
 │   ├── global.toml
 │   └── models/yolo11s.toml
@@ -23,7 +24,7 @@ project2_2612/
 
 ```bash
 python experiments/detection/project2_2612/train.py -m yolo11s --quick
-python experiments/detection/project2_2612/train.py -m yolo11s --epochs 300
+python experiments/detection/project2_2612/train.py -m yolo11s --epochs 50
 ```
 
 普通 YOLO11s 三 seed 训练（seed 42/43/44，每组 50 epochs，数据默认复用 `data/Det_Fly`）：
@@ -52,4 +53,16 @@ python experiments/detection/project2_2612/analyze_features.py \
 python experiments/detection/project2_2612/train.py -m yolo11s --analyze
 ```
 
-分析脚本复用 `src.analysis` 的 hook、通道统计、Pearson/Cosine 相似度和 linear CKA；数据集和模型由 project2_2612 负责加载。结果默认写入 `<run>/feature_analysis/<split>_<checkpoint>/`，包含 `summary.json`、逐通道统计 CSV 和每层相似度矩阵（`.npy`）。可用 `--output-dir` 指定其他位置，`--pool-size` 控制特征图池化尺寸和内存占用。
+分析脚本复用 `src.analysis` 的 hook、通道统计、Pearson/Cosine 相似度、linear CKA 和空间响应指标；数据集和模型由 project2_2612 负责加载。结果默认写入 `<run>/feature_analysis/<split>_<checkpoint>/`，包含 `summary.json`、逐通道/逐图片空间统计 CSV、每层相似度矩阵（`.npy`），以及前 8 张图片各层的 RMS 能量热图（叠加 GT 框）。可用 `--visualize-images` 调整热图图片数、`--output-dir` 指定输出位置，`--pool-size` 控制相关性分析的特征图池化尺寸和内存占用。
+
+## 模块级耗时与复杂度
+
+对 Backbone、Neck、Detect Head 和 Backbone 各 stage 单独报告参数量、FLOPs 估算及三次独立计时结果：
+
+```bash
+python experiments/detection/project2_2612/analyze_cost.py \
+  experiments/detection/project2_2612/YOLO11/runs/<run-name> \
+  --checkpoint best --runs 3 --warmup 3 --iterations 10
+```
+
+结果写入 `<run>/module_cost/<checkpoint>_img<size>_b<batch>/`，包含 `module_cost.csv` 和 `summary.json`。当前模型代码的首个下采样模块名为 `backbone.stem`，报告中列为 `Backbone/stage1 (stem)`，并继续列出实际的 stage2–stage5。顶层模块参数/FLOPs已包含其子模块，stage 明细用于拆解，不能与顶层行重复求和。参数量精确；FLOPs 是 Profiler 对可识别算子的估算；每个组件默认预热后独立计时三轮。

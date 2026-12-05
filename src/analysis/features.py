@@ -77,6 +77,74 @@ def pooled_features(activation: torch.Tensor) -> torch.Tensor:
     return value.flatten(start_dim=2).mean(dim=-1)
 
 
+def spatial_statistics(
+    activation: torch.Tensor,
+    *,
+    relative_threshold: float = 0.5,
+    top_fraction: float = 0.1,
+    eps: float = 1e-12,
+) -> dict[str, torch.Tensor]:
+    """Summarize where each sample's feature energy is spatially concentrated.
+
+    Args:
+        activation: Feature maps with shape ``[N, C, H, W]``.
+        relative_threshold: Coverage is the fraction of locations whose RMS
+            energy is at least this fraction of that sample's maximum energy.
+        top_fraction: Fraction of spatial locations used for top-area energy.
+
+    Returns per-sample normalized spatial entropy, response coverage, the energy
+    captured by the top spatial fraction, normalized energy centroid, and the
+    ``[N, H, W]`` RMS energy map. Low entropy / high top-fraction energy means
+    concentrated response; coverage depends on ``relative_threshold``.
+    """
+    value = _activation_tensor(activation)
+    if value.ndim != 4:
+        raise ValueError("spatial_statistics 输入必须为 [N, C, H, W]")
+    if not 0.0 < relative_threshold <= 1.0:
+        raise ValueError("relative_threshold 必须在 (0, 1] 范围内")
+    if not 0.0 < top_fraction <= 1.0:
+        raise ValueError("top_fraction 必须在 (0, 1] 范围内")
+
+    energy = value.square().mean(dim=1).sqrt()
+    n, h, w = energy.shape
+    flat = energy.flatten(1)
+    total = flat.sum(dim=1, keepdim=True)
+    probability = flat / total.clamp_min(eps)
+    entropy = -(probability * probability.clamp_min(eps).log()).sum(dim=1)
+    if h * w > 1:
+        entropy = entropy / torch.log(torch.tensor(float(h * w), device=value.device))
+    else:
+        entropy = torch.zeros_like(entropy)
+    entropy = torch.where(total.squeeze(1) > eps, entropy, torch.zeros_like(entropy))
+
+    max_energy = flat.max(dim=1, keepdim=True).values
+    coverage = (flat >= relative_threshold * max_energy).float().mean(dim=1)
+    coverage = torch.where(total.squeeze(1) > eps, coverage, torch.zeros_like(coverage))
+
+    k = max(1, int(torch.ceil(torch.tensor(top_fraction * h * w)).item()))
+    top_energy = flat.topk(k, dim=1).values.sum(dim=1)
+    top_energy_fraction = top_energy / total.squeeze(1).clamp_min(eps)
+    top_energy_fraction = torch.where(
+        total.squeeze(1) > eps, top_energy_fraction, torch.zeros_like(top_energy_fraction)
+    )
+
+    y_grid = (torch.arange(h, device=value.device, dtype=value.dtype) + 0.5) / h
+    x_grid = (torch.arange(w, device=value.device, dtype=value.dtype) + 0.5) / w
+    center_y = (energy.sum(dim=2) * y_grid).sum(dim=1) / total.squeeze(1).clamp_min(eps)
+    center_x = (energy.sum(dim=1) * x_grid).sum(dim=1) / total.squeeze(1).clamp_min(eps)
+    center_x = torch.where(total.squeeze(1) > eps, center_x, torch.full_like(center_x, 0.5))
+    center_y = torch.where(total.squeeze(1) > eps, center_y, torch.full_like(center_y, 0.5))
+
+    return {
+        "energy_map": energy.cpu(),
+        "normalized_entropy": entropy.cpu(),
+        "coverage": coverage.cpu(),
+        "top_fraction_energy": top_energy_fraction.cpu(),
+        "center_x": center_x.cpu(),
+        "center_y": center_y.cpu(),
+    }
+
+
 def linear_cka(x: torch.Tensor, y: torch.Tensor, *, eps: float = 1e-12) -> torch.Tensor:
     """Compute linear CKA for two ``[samples, features]`` representations.
 

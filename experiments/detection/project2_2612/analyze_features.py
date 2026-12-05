@@ -16,6 +16,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+import cv2
 import numpy as np
 import torch
 import torch.nn.functional as F
@@ -34,6 +35,7 @@ from src.analysis import (  # noqa: E402
     channel_statistics,
     linear_cka,
     pooled_features,
+    spatial_statistics,
 )
 from trainer.config import ROOT as REPO_ROOT  # noqa: E402
 from trainer.data import YoloDetDataset, collate_fn, load_dataset_meta  # noqa: E402
@@ -65,6 +67,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--max-observations", type=int, default=100_000)
     parser.add_argument("--corr-threshold", type=float, default=0.9)
     parser.add_argument("--dead-threshold", type=float, default=0.01)
+    parser.add_argument("--visualize-images", type=int, default=8, help="每层最多保存多少张空间响应叠加图")
     return parser.parse_args()
 
 
@@ -100,6 +103,44 @@ def _write_channel_csv(path: Path, rows: dict[str, dict[str, Any]]) -> None:
                 ))
 
 
+def _write_spatial_csv(path: Path, rows: dict[str, list[dict[str, Any]]]) -> None:
+    columns = ("layer", "image", "normalized_entropy", "coverage", "top_fraction_energy", "center_x", "center_y")
+    with path.open("w", newline="", encoding="utf-8-sig") as f:
+        writer = csv.DictWriter(f, fieldnames=columns)
+        writer.writeheader()
+        for layer, images in rows.items():
+            for image in images:
+                writer.writerow({"layer": layer, **image})
+
+
+def _save_spatial_overlay(
+    image_rgb: np.ndarray,
+    energy_map: np.ndarray,
+    boxes: np.ndarray,
+    path: Path,
+) -> None:
+    """Save an RMS feature-energy heatmap blended with the letterboxed RGB image."""
+    heat = np.asarray(energy_map, dtype=np.float32)
+    lo, hi = float(np.percentile(heat, 1)), float(np.percentile(heat, 99.5))
+    if hi - lo > 1e-8:
+        heat = np.clip((heat - lo) / (hi - lo), 0.0, 1.0)
+    else:
+        heat = np.zeros_like(heat)
+    heat_u8 = np.asarray(heat * 255, dtype=np.uint8)
+    heat_rgb = cv2.cvtColor(cv2.applyColorMap(heat_u8, cv2.COLORMAP_JET), cv2.COLOR_BGR2RGB)
+    heat_rgb = cv2.resize(heat_rgb, (image_rgb.shape[1], image_rgb.shape[0]), interpolation=cv2.INTER_LINEAR)
+    overlay = cv2.addWeighted(image_rgb, 0.5, heat_rgb, 0.5, 0.0)
+    height, width = image_rgb.shape[:2]
+    for _cls, xc, yc, bw, bh in boxes:
+        x1 = int((xc - bw / 2) * width)
+        y1 = int((yc - bh / 2) * height)
+        x2 = int((xc + bw / 2) * width)
+        y2 = int((yc + bh / 2) * height)
+        cv2.rectangle(overlay, (x1, y1), (x2, y2), (0, 255, 0), 1)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    cv2.imwrite(str(path), cv2.cvtColor(overlay, cv2.COLOR_RGB2BGR))
+
+
 def analyze(args: argparse.Namespace) -> Path:
     run_dir = args.run_dir.expanduser().resolve()
     config_path = run_dir / "config.yaml"
@@ -110,6 +151,8 @@ def analyze(args: argparse.Namespace) -> Path:
         raise FileNotFoundError(f"checkpoint 不存在: {checkpoint_path}")
     if min(args.max_images, args.batch_size, args.pool_size, args.max_observations) <= 0:
         raise ValueError("max-images、batch-size、pool-size、max-observations 必须为正数")
+    if args.visualize_images < 0:
+        raise ValueError("visualize-images 不能为负数")
 
     cfg = _load_config(config_path)
     device = _resolve_device(args.device or cfg.get("test", {}).get("device"))
@@ -139,18 +182,46 @@ def analyze(args: argparse.Namespace) -> Path:
 
     batches: dict[str, list[torch.Tensor]] = {name: [] for name in FEATURE_LAYERS}
     raw_shapes: dict[str, tuple[int, ...]] = {}
+    spatial_rows: dict[str, list[dict[str, Any]]] = {name: [] for name in FEATURE_LAYERS}
+    spatial_previews: dict[str, list[tuple[str, np.ndarray, np.ndarray, np.ndarray]]] = {
+        name: [] for name in FEATURE_LAYERS
+    }
     seen = 0
     with ActivationCollector(model, FEATURE_LAYERS, to_cpu=True) as capture, torch.no_grad():
-        for images, _targets in loader:
+        for images, targets in loader:
             remaining = args.max_images - seen
             if remaining <= 0:
                 break
-            images = images[:remaining].to(device, non_blocking=True).float() / 255.0
+            image_u8 = images[:remaining]
+            images = image_u8.to(device, non_blocking=True).float() / 255.0
             model(images)
+            batch_start = seen
             seen += images.shape[0]
             for name in FEATURE_LAYERS:
                 activation = capture.outputs[name][-1]
                 raw_shapes.setdefault(name, tuple(activation.shape[1:]))
+                spatial = spatial_statistics(activation)
+                heatmaps = spatial["energy_map"].numpy()
+                for local_index in range(images.shape[0]):
+                    image_index = batch_start + local_index
+                    image_name = dataset.paths[image_index].name
+                    row = {
+                        "image": image_name,
+                        "normalized_entropy": float(spatial["normalized_entropy"][local_index]),
+                        "coverage": float(spatial["coverage"][local_index]),
+                        "top_fraction_energy": float(spatial["top_fraction_energy"][local_index]),
+                        "center_x": float(spatial["center_x"][local_index]),
+                        "center_y": float(spatial["center_y"][local_index]),
+                    }
+                    spatial_rows[name].append(row)
+                    if local_index < images.shape[0] and image_index < args.visualize_images:
+                        image_targets = targets[targets[:, 0] == local_index, 1:].cpu().numpy()
+                        spatial_previews[name].append((
+                            image_name,
+                            image_u8[local_index].permute(1, 2, 0).numpy(),
+                            heatmaps[local_index],
+                            image_targets,
+                        ))
                 h, w = activation.shape[-2:]
                 pooled = F.adaptive_avg_pool2d(
                     activation.float(), (min(args.pool_size, h), min(args.pool_size, w))
@@ -166,6 +237,16 @@ def analyze(args: argparse.Namespace) -> Path:
     out_dir = args.output_dir or (run_dir / "feature_analysis" / f"{args.split}_{args.checkpoint}")
     out_dir = out_dir.expanduser().resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
+
+    for layer, previews in spatial_previews.items():
+        slug = layer.replace(".", "_")
+        for image_name, image_rgb, heatmap, boxes in previews:
+            _save_spatial_overlay(
+                image_rgb,
+                heatmap,
+                boxes,
+                out_dir / "spatial_heatmaps" / slug / f"{Path(image_name).stem}.png",
+            )
 
     layer_rows: dict[str, dict[str, Any]] = {}
     cka: dict[str, float | None] = {}
@@ -201,6 +282,13 @@ def analyze(args: argparse.Namespace) -> Path:
             )
 
     _write_channel_csv(out_dir / "channel_statistics.csv", layer_rows)
+    _write_spatial_csv(out_dir / "spatial_statistics.csv", spatial_rows)
+    spatial_summary = {}
+    for layer, rows in spatial_rows.items():
+        spatial_summary[layer] = {
+            metric: float(np.mean([row[metric] for row in rows]))
+            for metric in ("normalized_entropy", "coverage", "top_fraction_energy", "center_x", "center_y")
+        }
     summary = {
         "run_dir": str(run_dir),
         "checkpoint": str(checkpoint_path),
@@ -218,6 +306,12 @@ def analyze(args: argparse.Namespace) -> Path:
             for name, row in layer_rows.items()
         },
         "linear_cka": cka,
+        "spatial_response": {
+            "energy_map": "sqrt(mean(channel_activation ** 2))",
+            "coverage_relative_threshold": 0.5,
+            "top_fraction": 0.1,
+            "layer_means": spatial_summary,
+        },
     }
     (out_dir / "summary.json").write_text(
         json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8"
@@ -249,6 +343,7 @@ def analyze_run(
         max_observations=100_000,
         corr_threshold=0.9,
         dead_threshold=0.01,
+        visualize_images=8,
     ))
 
 

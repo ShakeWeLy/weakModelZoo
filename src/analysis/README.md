@@ -30,15 +30,30 @@ from src.analysis import (
     channel_statistics,
     linear_cka,
     pooled_features,
+    spatial_statistics,
 )
 
 stats = channel_statistics(p3)                         # mean/std/RMS/active_fraction
 corr = channel_similarity(p3, method="pearson")        # [C, C]
 cosine = channel_similarity(p3, method="cosine")
 cka = linear_cka(pooled_features(p3), pooled_features(p4))
+spatial = spatial_statistics(p3)  # 熵、覆盖率、Top 区域能量占比、响应中心、RMS 热图
 ```
 
+模块级成本可直接对任意 `nn.Module` 调用：
+
+```python
+from src.analysis import count_parameters, measure_module_cost
+
+params = count_parameters(model.backbone)
+cost = measure_module_cost(model.backbone, (images,), runs=3, warmup=3, iterations=10)
+```
+
+参数量是精确统计；FLOPs 由 PyTorch Profiler 按支持的算子估算；延迟按独立预热/计时轮次报告均值和标准差。模块输入由调用方提供，因此同一函数可以分析 Backbone、Neck、Head 或任意子模块。
+
 特征张量约定为 `[N, C, ...]`。通道相似度把 batch 和空间位置视作观测；`max_observations` 默认限制为 100,000 并确定性抽样。CKA 接收 `[samples, features]`，两层输入必须对应相同样本和顺序；`pooled_features` 对每个样本做全局空间平均。
+
+`spatial_statistics` 专用于 `[N, C, H, W]` 特征图，以通道 RMS 构造空间能量图。归一化熵越低通常表示响应越集中；coverage 是能量达到单图最大值一半的位置比例；top-fraction energy 是能量最高的 10% 空间位置占总能量的比例。阈值可通过函数参数调整。
 
 ## 项目侧仍需实现
 
