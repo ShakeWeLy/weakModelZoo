@@ -55,8 +55,9 @@ class C3k2(nn.Module):
 
 class Attention(nn.Module):
     """Attention module."""
-    def __init__(self, c1: int, c2: int, heads: int = 2) -> None:
+    def __init__(self, c1: int, heads: int = 2) -> None:
         super().__init__()
+        c2 = c1*heads
         self.qkv_c2_rate = [1, 1, 2]
         self.qkv_c_list = [c2//sum(self.qkv_c2_rate)*self.qkv_c2_rate[i] for i in range(len(self.qkv_c2_rate))]
         self.heads = heads
@@ -65,28 +66,53 @@ class Attention(nn.Module):
             raise ValueError(f"c2 must be divisible by heads: {c2} % {heads} != 0")
         self.qkv = Conv(c1, sum(self.qkv_c_list), 1, 1)
         self.scale = self.dim_head ** -0.5
-        self.cv_residual = Conv(self.qkv_c_list[2], c1, 3, 1)
+        # self.cv_residual = Conv(self.qkv_c_list[2], c1, 3, 1) # 这里应该是DWConv
+        self.cv_residual = Conv(c1, c1, 1, 1, g=c1)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         b, c, h, w = x.shape
-        qkv = self.qkv(x).reshape(b, self.heads, self.dim_head, h * w).permute(0, 1, 3, 2).contiguous()  # 忘记把dim_head放到最后
+        # qkv = self.qkv(x).reshape(b, self.heads, self.dim_head, h * w).permute(0, 1, 3, 2).contiguous()  # 忘记把dim_head放到最后
         # print(qkv.shape)
-        q, k, v = qkv.split([i//self.heads for i in self.qkv_c_list], dim=-1)  # [b, heads, h * w, dim_head']
+        # q, k, v = qkv.split([i//self.heads for i in self.qkv_c_list], dim=-1)  # [b, heads, h * w, dim_head']
         # print("q.shape:", q.shape)
         # print("k.shape:", k.shape)
         # print("v.shape:", v.shape)
-        v_residual = v.clone().reshape(b, -1, h, w).contiguous()
+
+        # 1. 先分qkv
+        qkv = self.qkv(x)
+        q, k, v = qkv.split(self.qkv_c_list, dim=1)
+        # 2. 再分头
+        q = q.reshape(b, self.heads, -1, h * w).transpose(-2, -1)
+        k = k.reshape(b, self.heads, -1, h * w).transpose(-2, -1)
+        v = v.reshape(b, self.heads, -1, h * w).transpose(-2, -1)
+
+
+        # v_residual = v.clone().reshape(b, -1, h, w).contiguous()
+        # 3. 需要先交换纬度
+        v_residual = v.clone().transpose(-2, -1).reshape(b, -1, h, w).contiguous()
+
+        # 4. 计算注意力
         attn = (q @ k.transpose(-2, -1)) * self.scale
         attn = attn.softmax(dim=-1)
         # print("attn.shape:", attn.shape)
         # print("v.shape:", v.shape)
+
+        # 5. 计算v
         # attn_v = (attn @ v).reshape(b, -1, h, w) # [b, heads * dim_head', h * w]  这里好像有问题， 要先permute一下
         attn_v = (attn @ v)
         # print("attn_v.shape:", attn_v.shape)
-        attn_v = attn_v.permute(0, 1, 3, 2).reshape(b, -1, h*w).view(b, -1, h, w).contiguous() # woc 写的好丑啊
+
+        # 6. 再交换纬度, 可以用transpose 不用 permute
+        # attn_v = attn_v.permute(0, 1, 3, 2).reshape(b, -1, h*w).view(b, -1, h, w).contiguous() # woc 写的好丑啊
+        attn_v = attn_v.transpose(-2, -1).reshape(b, -1, h, w).contiguous()
+
+        # 7. 再合并
         return self.cv_residual(v_residual) + attn_v
+
+
+
 
 if __name__ == "__main__":
     x = torch.randn(1, 32, 32, 32)
-    attention = Attention(32, 64)
+    attention = Attention(32, 2)
     print(attention(x).shape)
