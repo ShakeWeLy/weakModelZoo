@@ -1,4 +1,14 @@
 
+## 新实验结果目录约定
+
+新建实验项目时，模型结果统一保存为：
+
+```text
+<project>/runs/<model_name>/<run_name>/
+```
+
+目录顺序固定为 `runs` → 模型名 → 单次 run 名。不要把 `runs` 放在模型目录下面；训练、分析脚本和 README 中的路径都应沿用此结构。
+
 ssh l0009@gpu01
 source ~/envs/train_/bin/activate
 

@@ -1,7 +1,7 @@
 # project2_2612 YOLO11 实验默认配置；结构与 project2_2611 保持一致。
 
 [experiments]
-runs_dir = "runs"
+runs_dir = "runs"  # run 根目录；输出为 <project>/runs/<display_name>/<run>/
 date = ""
 name = ""
 description = ""

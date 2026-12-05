@@ -16,7 +16,11 @@ project2_2612/
 └── trainer/                 # 沿用 project2_2611 的通用检测训练流程
 ```
 
-训练器从当前实验目录读取配置，结果保存在 `runs/YOLO11/<run>/`。默认数据为仓库根目录下的 `data/Det_Fly`，要求包含 YOLO 格式 `data.yaml`、`images/{train,val}` 与 `labels/{train,val}`。
+## 结果保存约定
+
+本项目及后续新实验统一使用 `<project>/runs/<model_name>/<run_name>/`，即 `runs` 在前、模型名在后。YOLO11 run 保存为 `runs/YOLO11/<run>/`；训练、分析脚本均使用这一目录结构。
+
+默认数据为仓库根目录下的 `data/Det_Fly`，要求包含 YOLO 格式 `data.yaml`、`images/{train,val}` 与 `labels/{train,val}`。
 
 ## 用法
 
@@ -43,7 +47,7 @@ bash experiments/detection/project2_2612/run_yolo11.sh
 
 ```bash
 python experiments/detection/project2_2612/analyze_features.py \
-  experiments/detection/project2_2612/YOLO11/runs/<run-name> \
+  experiments/detection/project2_2612/runs/YOLO11/<run-name> \
   --checkpoint best --split val --max-images 64
 ```
 
@@ -61,7 +65,7 @@ python experiments/detection/project2_2612/train.py -m yolo11s --analyze
 
 ```bash
 python experiments/detection/project2_2612/analyze_cost.py \
-  experiments/detection/project2_2612/YOLO11/runs/<run-name> \
+  experiments/detection/project2_2612/runs/YOLO11/<run-name> \
   --checkpoint best --runs 3 --warmup 3 --iterations 10
 ```
 

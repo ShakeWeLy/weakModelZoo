@@ -3,7 +3,7 @@
 Example (run from the repository root)::
 
     python experiments/detection/project2_2612/analyze_features.py \
-        experiments/detection/project2_2612/YOLO11/runs/<run-name> \
+        experiments/detection/project2_2612/runs/YOLO11/<run-name> \
         --checkpoint best --split val --max-images 64
 """
 

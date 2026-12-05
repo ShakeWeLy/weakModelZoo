@@ -121,8 +121,7 @@ def build_config(
 
 
 def model_output_dir(cfg: Mapping[str, Any]) -> Path:
-    """``<project>/<display_name>/<runs_dir>``，与 project1_2610 的布局一致。"""
+    """Return ``<project>/<runs_dir>/<display_name>`` for model run directories."""
     runs_dir = Path(cfg["experiments"].get("runs_dir", "runs"))
-    if runs_dir.is_absolute():
-        return runs_dir
-    return PROJECT_DIR / str(cfg["model"]["display_name"]) / runs_dir
+    base_dir = runs_dir if runs_dir.is_absolute() else PROJECT_DIR / runs_dir
+    return base_dir / str(cfg["model"]["display_name"])
