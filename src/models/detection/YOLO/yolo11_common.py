@@ -111,14 +111,15 @@ class Attention(nn.Module):
         return self.cv_residual(v_residual) + attn_v
 
 
-class PSABlock(nn.Module):
-    """PSABlock: PSABlock module."""
+class PSABlockLegacy(nn.Module):
+    """旧版 PSABlock（保留用于兼容旧权重或对照）。"""
+
     def __init__(self, c1: int, heads: int = 2, shortcut: bool = True) -> None:
         super().__init__()
         self.attention = Attention(c1, heads)
         self.ffn = nn.Sequential(
             Conv(c1, c1, 1, 1),
-            Conv(c1, c1, 1, 1,act=False),
+            Conv(c1, c1, 1, 1, act=False),
         )
         if shortcut:
             self.shortcut = Conv(c1, c1, 1, 1)
@@ -128,6 +129,24 @@ class PSABlock(nn.Module):
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         x = self.attention(x) + x if self.shortcut else self.attention(x)
         x = self.ffn(x) + x if self.shortcut else self.ffn(x)
+        return x
+
+
+class PSABlock(nn.Module):
+    """对齐原版 YOLO11 的 PSABlock：2x FFN 扩展 + 布尔残差开关 `self.add`。"""
+
+    def __init__(self, c1: int, heads: int = 2, shortcut: bool = True) -> None:
+        super().__init__()
+        self.attn = Attention(c1, heads)
+        self.ffn = nn.Sequential(
+            Conv(c1, c1 * 2, 1, 1),
+            Conv(c1 * 2, c1, 1, 1, act=False),
+        )
+        self.add = shortcut
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        x = x + self.attn(x) if self.add else self.attn(x)
+        x = x + self.ffn(x) if self.add else self.ffn(x)
         return x
 
 

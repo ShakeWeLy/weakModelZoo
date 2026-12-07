@@ -32,6 +32,10 @@ COST_MODULES = (
     ("Backbone/stage3", "backbone.stage3", "stage"),
     ("Backbone/stage4", "backbone.stage4", "stage"),
     ("Backbone/stage5", "backbone.stage5", "stage"),
+    ("Backbone/stage5/conv", "backbone.stage5.0", "stage5_block"),
+    ("Backbone/stage5/c3k2", "backbone.stage5.1", "stage5_block"),
+    ("Backbone/stage5/sppf", "backbone.stage5.2", "stage5_block"),
+    ("Backbone/stage5/c2psa", "backbone.stage5.3", "stage5_block"),
 )
 
 
@@ -149,7 +153,7 @@ def analyze(args: argparse.Namespace) -> Path:
         "warmup_iterations": args.warmup,
         "timed_iterations_per_run": args.iterations,
         "flops_note": "PyTorch Profiler estimate; unsupported operators may be omitted.",
-        "parameter_note": "Backbone/Neck/Detect Head rows include their child modules; do not sum these with stage breakdown rows.",
+        "parameter_note": "Backbone/Neck/Detect Head rows include their child modules, and Backbone/stage5 includes its stage5_block rows; do not sum parent and child rows.",
         "modules": results,
     }
     (out_dir / "summary.json").write_text(
