@@ -111,6 +111,10 @@ def build_config(
     exp = cfg["experiments"]
     if not exp.get("date"):
         exp["date"] = date.today().isoformat()
+    for field in ("name", "description"):
+        value = exp.get(field)
+        if isinstance(value, str) and "{date}" in value:
+            exp[field] = value.replace("{date}", str(exp["date"]))
     cfg["_meta"] = {
         "global_config": str(Path(global_path).resolve()),
         "model_config": str(model_path),

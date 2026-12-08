@@ -1,8 +1,8 @@
 # YOLO11s 普通模型，随机种子 44。
 
 [experiments]
-name = "2026-12-05_003_YOLO11s_seed44_V1"
-description = "2026-12-05 | YOLO11s | seed=44 | Det_Fly | max 300 epochs + early stopping"
+name = "{date}_003_YOLO11s_seed44_V1"
+description = "{date} | YOLO11s | seed=44 | Det_Fly | max 300 epochs + early stopping"
 
 [model]
 arch = "yolo11"
