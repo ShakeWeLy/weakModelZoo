@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import argparse
+import re
 import sys
 from pathlib import Path
 
@@ -35,6 +36,9 @@ def parse_args() -> argparse.Namespace:
                         help="run 名称（覆盖 experiments.name）；已存在时默认清空重建")
     parser.add_argument("--no-overwrite", action="store_true", help="与 -n 联用：run 已存在时报错")
     parser.add_argument("--epochs", type=int, default=None, help="覆盖 hyperparameters.num_epochs")
+    parser.add_argument("--fast", action="store_true", help="合并 [fast] 快速初筛配置（每轮随机抽样 20%% 训练 batch，全量 val）")
+    parser.add_argument("--train-fraction", type=float, default=None, help="每轮从全量洗牌训练集抽取的 batch 比例 (0, 1]，如 0.2 或 0.1")
+    parser.add_argument("--limit-batches", type=int, default=None, help="每轮最多训练 batch 数（>0 时覆盖 train-fraction）")
     parser.add_argument("--quick", action="store_true", help="合并配置中的 [quick] 段，用于快速试跑")
     parser.add_argument("--device", default=None, help="覆盖 train.device")
     parser.add_argument("--set", dest="overrides", action="append", default=[], metavar="KEY=VALUE",
@@ -48,6 +52,13 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
+def _with_tag_before_version(name: str, tag: str) -> str:
+    if f"_{tag}" in name:
+        return name
+    m = re.match(r"^(.*)(_V\d+)$", name)
+    return f"{m.group(1)}_{tag}{m.group(2)}" if m else f"{name}_{tag}"
+
+
 def resolve_run_name(args: argparse.Namespace, cfg: dict, runs_root: Path) -> tuple[str, bool]:
     exp = cfg["experiments"]
     if args.name is not None:
@@ -58,6 +69,12 @@ def resolve_run_name(args: argparse.Namespace, cfg: dict, runs_root: Path) -> tu
             raise FileExistsError(f"run 已存在（--no-overwrite）: {runs_root / name}")
         return name, True
     base = exp.get("name") or f"{exp['date']}_{cfg['model']['display_name']}_V1"
+    tr = cfg.get("train", {})
+    is_fast_subset = (not args.quick) and (
+        args.fast or int(tr.get("limit_batches", 0)) > 0 or float(tr.get("train_fraction", 1.0)) < 1.0
+    )
+    if is_fast_subset:
+        base = _with_tag_before_version(base, "fast")
     name = unique_run_name(runs_root, base)
     if name != base:
         print(f"[experiments] {base} 已存在，自动使用 {name}")
@@ -66,9 +83,27 @@ def resolve_run_name(args: argparse.Namespace, cfg: dict, runs_root: Path) -> tu
 
 def main() -> None:
     args = parse_args()
-    cfg = build_config(args.model, quick=args.quick, epochs=args.epochs, overrides=args.overrides)
+    cfg = build_config(
+        args.model,
+        fast=args.fast,
+        quick=args.quick,
+        epochs=args.epochs,
+        overrides=args.overrides,
+    )
     if args.device:
         cfg["train"]["device"] = args.device
+    if args.train_fraction is not None:
+        cfg["train"]["train_fraction"] = float(args.train_fraction)
+    if args.limit_batches is not None:
+        cfg["train"]["limit_batches"] = int(args.limit_batches)
+    if not args.quick:
+        lb = int(cfg["train"].get("limit_batches", 0))
+        tf = float(cfg["train"].get("train_fraction", 1.0))
+        if lb > 0 or tf < 1.0:
+            tag = f"[fast limit_batches={lb}]" if lb > 0 else f"[fast train_fraction={tf:g}]"
+            desc = str(cfg["experiments"].get("description") or "").strip()
+            if tag not in desc:
+                cfg["experiments"]["description"] = f"{desc} | {tag}".strip(" |")
     if args.no_test:
         cfg.setdefault("test", {})["auto_eval"] = False
     analysis_cfg = cfg.setdefault("analysis", {})
@@ -104,9 +139,15 @@ def main() -> None:
 
     if analysis_cfg.get("auto_features", True):
         from analyze_features import analyze_run as analyze_features_run
+        from trainer.config import ROOT as _REPO_ROOT
 
+        data_cfg_path = Path(cfg["dataset"]["data_dir"])
+        data_root = data_cfg_path if data_cfg_path.is_absolute() else (_REPO_ROOT / data_cfg_path).resolve()
         feature_splits = analysis_cfg.get("splits") or [analysis_cfg.get("split", "val")]
         for feature_split in feature_splits:
+            if not (data_root / "images" / str(feature_split)).is_dir():
+                print(f"[warn] 特征分析跳过不存在的 split={feature_split}: {data_root}")
+                continue
             analyze_features_run(
                 recorder.run_dir,
                 device=analysis_cfg.get("device") or device,

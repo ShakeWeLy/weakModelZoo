@@ -3,6 +3,8 @@
 #
 # 用法（仓库根目录）：
 #   bash experiments/detection/project2_2612/run_yolo11.sh
+#   bash experiments/detection/project2_2612/run_yolo11.sh --fast                  # 快速初筛（每轮随机 20% train batch + 全量 val）
+#   bash experiments/detection/project2_2612/run_yolo11.sh --fast --train-fraction 0.1 --epochs 150
 #   PYTHON_BIN=/path/to/python DATA_DIR=/path/to/Det_Fly bash experiments/detection/project2_2612/run_yolo11.sh
 #   bash experiments/detection/project2_2612/run_yolo11.sh --epochs 100
 

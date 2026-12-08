@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import math
 import random
 import time
 from itertools import islice
@@ -58,6 +59,9 @@ class Trainer:
         self.num_epochs = int(hp["num_epochs"])
         self.img_size = int(ds["image_size"])
         self.limit_batches = int(tr.get("limit_batches", 0))
+        self.train_fraction = float(tr.get("train_fraction", 1.0))
+        if not (0.0 < self.train_fraction <= 1.0):
+            raise ValueError(f"train.train_fraction 须在 (0, 1] 范围内，当前 {self.train_fraction}")
         self.grad_clip = float(tr.get("grad_clip_norm", 0.0))
         self.use_amp = bool(tr.get("amp", False)) and device.type == "cuda"
         self.conf_thres = float(test_cfg.get("conf_thres", 0.001))
@@ -103,7 +107,14 @@ class Trainer:
         self.warmup_bias_lr = float(hp.get("warmup_bias_lr", 0.1))
         self.warmup_momentum = float(hp.get("warmup_momentum", 0.8))
         self.momentum = float(hp.get("momentum", 0.937))
-        self.nb = len(self.train_loader) if not self.limit_batches else min(self.limit_batches, len(self.train_loader))
+        self.full_nb = len(self.train_loader)
+        if self.limit_batches > 0:
+            self.epoch_batches = min(self.limit_batches, self.full_nb)
+        elif self.train_fraction < 1.0:
+            self.epoch_batches = max(1, math.ceil(self.full_nb * self.train_fraction))
+        else:
+            self.epoch_batches = 0
+        self.nb = self.epoch_batches if self.epoch_batches else self.full_nb
         self.nw = max(round(self.warmup_epochs * self.nb), 100) if self.warmup_epochs > 0 else 0
 
         self.early_stopping = bool(tr.get("early_stopping", False))
@@ -120,7 +131,7 @@ class Trainer:
         return path if path.is_absolute() else (ROOT / path).resolve()
 
     def _batches(self, loader: DataLoader):
-        return islice(loader, self.limit_batches) if self.limit_batches else loader
+        return islice(loader, self.epoch_batches) if self.epoch_batches else loader
 
     def _log_setup(self) -> None:
         cfg, log = self.cfg, self.log
@@ -141,8 +152,13 @@ class Trainer:
                  f"梯度裁剪={_on_off(self.grad_clip > 0)} | "
                  f"早停={_on_off(self.early_stopping)}"
                  + (f"(patience={self.patience})" if self.early_stopping else ""))
-        if self.limit_batches:
-            log.info(f"[quick] 每个 epoch 仅跑 {self.limit_batches} 个 batch")
+        if self.epoch_batches:
+            mode_tag = "quick" if self.cfg.get("_meta", {}).get("quick") else "fast"
+            pct = 100.0 * self.epoch_batches / max(self.full_nb, 1)
+            log.info(
+                f"[{mode_tag}] 每个 epoch 从全量洗牌训练集抽取 {self.epoch_batches}/{self.full_nb} 个 batch "
+                f"(~{pct:.1f}%), val 保持全量 {len(self.val_set)} 张"
+            )
 
     def _warmup(self, ni: int, epoch_lrs: list[float]) -> None:
         """迭代级 warmup：ni 为全局迭代步，超过 nw 后不再干预（交给 epoch 级调度器）。"""

@@ -34,13 +34,16 @@ project2_2612/
 
 ```bash
 python experiments/detection/project2_2612/train.py -m yolo11s --quick
-python experiments/detection/project2_2612/train.py -m yolo11s --epochs 100
+python experiments/detection/project2_2612/train.py -m yolo11s --fast              # 快速初筛：每轮随机抽样 20% train batch + 全量 val
+python experiments/detection/project2_2612/train.py -m yolo11s --fast --train-fraction 0.1 --epochs 150
+python experiments/detection/project2_2612/train.py -m yolo11s --epochs 100        # 全量正式训练
 ```
 
 普通 YOLO11s 三 seed 训练（seed 42/43/44，每组 100 epochs、关闭早停，数据默认复用 `data/Det_Fly`）：
 
 ```bash
 bash experiments/detection/project2_2612/run_yolo11.sh
+bash experiments/detection/project2_2612/run_yolo11.sh --fast
 ```
 
 脚本按 seed 顺序串行训练，默认在训练完成后自动评估 `test.splits`（`val` 与 `test`）、特征冗余（`analysis.auto_features = true`）以及模块耗时与复杂度（`analysis.auto_cost = true`），并将指标写入 `<run>/predictions/`、`<run>/feature_analysis/`、`<run>/module_cost/` 与 `summary.json`。可用 `--no-test`、`--no-features`、`--no-cost` 或 `--no-analyze`（以及 `--set analysis.auto_features=false` 等）按需关闭。也可单独重跑评估或一键重跑全部分析：
@@ -54,16 +57,16 @@ bash experiments/detection/project2_2612/run_analysis.sh \
 
 也可传入参数覆盖轮数，例如 `bash experiments/detection/project2_2612/run_yolo11.sh --epochs 50`。
 
-可用 `--set dataset.data_dir=/path/to/data` 覆盖数据目录，或用 `--set model.params.variant=n` 切换规模（n/s/m/l/x）。`--quick` 使用 CPU、1 epoch 和每 epoch 两个 batch，适合检查数据与训练链路。
+可用 `--set dataset.data_dir=/path/to/data` 覆盖数据目录，或用 `--set model.params.variant=n` 切换规模（n/s/m/l/x）。`--quick` 使用 CPU、1 epoch 和每 epoch 两个 batch，适合检查数据与训练链路；`--fast` 保留全量 `val`（1,500 张）与 GPU 训练，每轮从全量洗牌训练集随机抽取 20% batch（可通过 `--train-fraction` 或 `--limit-batches` 调整，如 `0.1` 或 `44`），且默认生成带 `_fast` 标记的 run 目录避免与全量基线混淆。
 
 ## 特征冗余分析
 
-训练完成后，可以对 run 的 best checkpoint 在验证集上采集 backbone/neck 的 P3、P4、P5 特征：
+训练完成后，默认对 best checkpoint 在 `val` 与 `test` 上按固定随机种子（`analysis.seed = 42`）采样采集 backbone/neck 的 P3、P4、P5 特征（`test` 预测框可视化同样按 `test.vis_seed = 42` 固定随机抽样，避免连续相似帧扎堆）：
 
 ```bash
 python experiments/detection/project2_2612/analyze_features.py \
   experiments/detection/project2_2612/runs/YOLO11/<run-name> \
-  --checkpoint best --split val --max-images 64
+  --checkpoint best --split test --max-images 64 --seed 42
 ```
 
 默认在训练后通过 `analysis.auto_features = true` 自动执行，也可用 `--no-features` / `--no-analyze` 关闭，或通过 `--analyze` 强制开启：

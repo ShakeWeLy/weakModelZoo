@@ -85,6 +85,7 @@ def build_config(
     model: str | Path,
     *,
     global_path: Path = GLOBAL_CONFIG_PATH,
+    fast: bool = False,
     quick: bool = False,
     epochs: int | None = None,
     overrides: Iterable[str] = (),
@@ -95,6 +96,10 @@ def build_config(
 
     cfg = deep_merge(global_cfg, model_cfg)
     cfg.pop("quick", None)
+    cfg.pop("fast", None)
+    if fast:
+        cfg = deep_merge(cfg, global_cfg.get("fast", {}))
+        cfg = deep_merge(cfg, model_cfg.get("fast", {}))
     if quick:
         cfg = deep_merge(cfg, global_cfg.get("quick", {}))
         cfg = deep_merge(cfg, model_cfg.get("quick", {}))
@@ -118,6 +123,7 @@ def build_config(
     cfg["_meta"] = {
         "global_config": str(Path(global_path).resolve()),
         "model_config": str(model_path),
+        "fast": fast,
         "quick": quick,
         "overrides": list(overrides),
     }

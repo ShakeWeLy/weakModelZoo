@@ -41,6 +41,7 @@ seed = 42
 amp = false                    # YOLO11 训练/验证固定使用 FP32，关闭 autocast 与 GradScaler
 grad_clip_norm = 0.0
 limit_batches = 0
+train_fraction = 1.0             # 每轮从全量洗牌训练集抽取的 batch 比例 (0, 1]；limit_batches > 0 时优先后者
 ema = true
 ema_decay = 0.9999
 ema_tau = 2000
@@ -75,6 +76,12 @@ device = "cuda"
 runs = 3
 warmup = 3
 iterations = 10
+
+[fast.dataset]
+num_workers = 8                  # 快速初筛每轮提前截断 batch，减少过多 worker 预取丢弃
+
+[fast.train]
+train_fraction = 0.2             # 快速初筛默认每轮随机抽样 20% 训练 batch（全量 val 保持 1500 张不变）
 
 [quick.hyperparameters]
 num_epochs = 1
