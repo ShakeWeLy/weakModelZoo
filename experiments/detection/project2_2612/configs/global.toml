@@ -59,13 +59,17 @@ max_det = 300
 save_visualizations = true
 vis_conf_thres = 0.25
 visualize_num = 20
+vis_seed = 42                    # 固定随机抽样种子，避免只取排在最前面的连续相似帧
 
 [analysis]
 auto_features = true             # 开关：训练完成后自动运行特征冗余分析 (analyze_features.py)
 auto_cost = true                 # 开关：训练完成后自动运行模块复杂度与耗时分析 (analyze_cost.py)
 checkpoint = "best"
+splits = ["val", "test"]
 split = "val"
 max_images = 64
+seed = 42                        # 特征采样与热图可视化固定随机种子
+visualize_images = 8
 batch_size = 1
 device = "cuda"
 runs = 3
@@ -85,7 +89,9 @@ visualize_num = 3
 
 [quick.analysis]
 device = "cpu"
+splits = ["val"]
 max_images = 4
+visualize_images = 3
 runs = 1
 warmup = 1
 iterations = 2

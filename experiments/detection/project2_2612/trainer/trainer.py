@@ -226,6 +226,7 @@ class Trainer:
         self._write_config_text()
         best, best_loss, best_epoch, stale, completed = -1.0, float("inf"), None, 0, 0
         status = "completed"
+        best_metrics: dict[str, Any] | None = None
         last: dict[str, Any] = {}
         try:
             for epoch in range(1, self.num_epochs + 1):
@@ -255,6 +256,7 @@ class Trainer:
                 loss_better = val["map"] >= best and val["val_loss"] < best_loss
                 if map_improved or loss_better:
                     best, best_loss, best_epoch = val["map"], val["val_loss"], epoch
+                    best_metrics = dict(last)
                     stale = 0 if map_improved else stale + 1
                     self.recorder.save_checkpoint("best", state)
                     self.log.info(f"  * best mAP50-95={val['map']:.4f} val={val['val_loss']:.4f} "
@@ -282,6 +284,7 @@ class Trainer:
                 best_map50_95=best if best_epoch is not None else None,
                 best_epoch=best_epoch,
                 completed_epochs=completed,
+                best_metrics=best_metrics,
                 last_metrics=last or None,
             )
             self.log.info(f"结束 status={status} | best mAP50-95={max(best, 0.0):.4f} @ epoch {best_epoch} | "

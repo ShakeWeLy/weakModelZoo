@@ -146,13 +146,22 @@ class RunRecorder:
         write_json(self.summary_path, summary)
         return summary
 
-    def finish_training(self, *, status: str, best_map50_95: float | None, best_epoch: int | None,
-                        completed_epochs: int, last_metrics: Mapping[str, Any] | None = None) -> None:
+    def finish_training(
+        self,
+        *,
+        status: str,
+        best_map50_95: float | None,
+        best_epoch: int | None,
+        completed_epochs: int,
+        best_metrics: Mapping[str, Any] | None = None,
+        last_metrics: Mapping[str, Any] | None = None,
+    ) -> None:
         self.update_summary(
             status=status,
             best_map50_95=best_map50_95,
             best_epoch=best_epoch,
             completed_epochs=completed_epochs,
+            best=dict(best_metrics) if best_metrics else None,
             last_epoch=dict(last_metrics) if last_metrics else None,
             finished_at=_utc_now(),
         )

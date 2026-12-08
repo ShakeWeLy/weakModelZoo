@@ -105,13 +105,17 @@ def main() -> None:
     if analysis_cfg.get("auto_features", True):
         from analyze_features import analyze_run as analyze_features_run
 
-        analyze_features_run(
-            recorder.run_dir,
-            device=analysis_cfg.get("device") or device,
-            checkpoint=str(analysis_cfg.get("checkpoint", "best")),
-            split=str(analysis_cfg.get("split", "val")),
-            max_images=int(analysis_cfg.get("max_images", 64)),
-        )
+        feature_splits = analysis_cfg.get("splits") or [analysis_cfg.get("split", "val")]
+        for feature_split in feature_splits:
+            analyze_features_run(
+                recorder.run_dir,
+                device=analysis_cfg.get("device") or device,
+                checkpoint=str(analysis_cfg.get("checkpoint", "best")),
+                split=str(feature_split),
+                max_images=int(analysis_cfg.get("max_images", 64)),
+                seed=int(analysis_cfg.get("seed", 42)),
+                visualize_images=int(analysis_cfg.get("visualize_images", 8)),
+            )
 
     if analysis_cfg.get("auto_cost", True):
         from analyze_cost import analyze_run as analyze_cost_run

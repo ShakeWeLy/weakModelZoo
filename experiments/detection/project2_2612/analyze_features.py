@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import random
 import sys
 from pathlib import Path
 from typing import Any
@@ -20,7 +21,7 @@ import cv2
 import numpy as np
 import torch
 import torch.nn.functional as F
-from torch.utils.data import DataLoader
+from torch.utils.data import DataLoader, Subset
 
 PROJECT_DIR = Path(__file__).resolve().parent
 ROOT = PROJECT_DIR.parents[2]
@@ -68,6 +69,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--corr-threshold", type=float, default=0.9)
     parser.add_argument("--dead-threshold", type=float, default=0.01)
     parser.add_argument("--visualize-images", type=int, default=8, help="每层最多保存多少张空间响应叠加图")
+    parser.add_argument("--seed", type=int, default=42, help="固定随机抽样种子，避免只取最前面的连续相似帧")
     return parser.parse_args()
 
 
@@ -166,8 +168,19 @@ def analyze(args: argparse.Namespace) -> Path:
         image_size,
         train=False,
     )
+    sample_seed = int(getattr(args, "seed", 42))
+    sample_count = min(args.max_images, len(dataset))
+    rng = random.Random(sample_seed)
+    sampled_indices = sorted(rng.sample(range(len(dataset)), sample_count))
+    vis_count = min(args.visualize_images, sample_count)
+    vis_local_indices = (
+        set(random.Random(sample_seed).sample(range(sample_count), vis_count))
+        if vis_count > 0
+        else set()
+    )
+    sampled_dataset = Subset(dataset, sampled_indices)
     loader = DataLoader(
-        dataset,
+        sampled_dataset,
         batch_size=args.batch_size,
         shuffle=False,
         num_workers=args.num_workers,
@@ -203,8 +216,9 @@ def analyze(args: argparse.Namespace) -> Path:
                 spatial = spatial_statistics(activation)
                 heatmaps = spatial["energy_map"].numpy()
                 for local_index in range(images.shape[0]):
-                    image_index = batch_start + local_index
-                    image_name = dataset.paths[image_index].name
+                    sample_pos = batch_start + local_index
+                    orig_index = sampled_indices[sample_pos]
+                    image_name = dataset.paths[orig_index].name
                     row = {
                         "image": image_name,
                         "normalized_entropy": float(spatial["normalized_entropy"][local_index]),
@@ -214,7 +228,7 @@ def analyze(args: argparse.Namespace) -> Path:
                         "center_y": float(spatial["center_y"][local_index]),
                     }
                     spatial_rows[name].append(row)
-                    if local_index < images.shape[0] and image_index < args.visualize_images:
+                    if local_index < images.shape[0] and sample_pos in vis_local_indices:
                         image_targets = targets[targets[:, 0] == local_index, 1:].cpu().numpy()
                         spatial_previews[name].append((
                             image_name,
@@ -240,12 +254,16 @@ def analyze(args: argparse.Namespace) -> Path:
 
     for layer, previews in spatial_previews.items():
         slug = layer.replace(".", "_")
+        layer_vis_dir = out_dir / "spatial_heatmaps" / slug
+        if layer_vis_dir.is_dir():
+            for stale in layer_vis_dir.glob("*.png"):
+                stale.unlink()
         for image_name, image_rgb, heatmap, boxes in previews:
             _save_spatial_overlay(
                 image_rgb,
                 heatmap,
                 boxes,
-                out_dir / "spatial_heatmaps" / slug / f"{Path(image_name).stem}.png",
+                layer_vis_dir / f"{Path(image_name).stem}.png",
             )
 
     layer_rows: dict[str, dict[str, Any]] = {}
@@ -294,6 +312,10 @@ def analyze(args: argparse.Namespace) -> Path:
         "checkpoint": str(checkpoint_path),
         "split": args.split,
         "num_images": seen,
+        "sample_seed": sample_seed,
+        "visualized_images": sorted(
+            dataset.paths[sampled_indices[idx]].name for idx in vis_local_indices
+        ),
         "image_size": image_size,
         "class_names": names,
         "similarity": {
@@ -328,6 +350,8 @@ def analyze_run(
     checkpoint: str = "best",
     split: str = "val",
     max_images: int = 64,
+    seed: int = 42,
+    visualize_images: int = 8,
 ) -> Path:
     """Convenience entry point used by ``train.py --analyze``."""
     return analyze(argparse.Namespace(
@@ -343,7 +367,8 @@ def analyze_run(
         max_observations=100_000,
         corr_threshold=0.9,
         dead_threshold=0.01,
-        visualize_images=8,
+        visualize_images=visualize_images,
+        seed=seed,
     ))
 
 

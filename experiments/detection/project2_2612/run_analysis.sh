@@ -18,8 +18,9 @@ RUN_FEATURES="${RUN_FEATURES:-1}"
 RUN_COST="${RUN_COST:-1}"
 DEVICE="${DEVICE:-cuda}"
 CHECKPOINT="${CHECKPOINT:-best}"
-SPLIT="${SPLIT:-val}"
+SPLIT="${SPLIT:-val,test}"
 MAX_IMAGES="${MAX_IMAGES:-64}"
+ANALYSIS_SEED="${ANALYSIS_SEED:-42}"
 BATCH_SIZE="${BATCH_SIZE:-1}"
 RUNS="${RUNS:-3}"
 WARMUP="${WARMUP:-3}"
@@ -97,12 +98,18 @@ for run_dir in "${RUN_DIRS[@]}"; do
   echo "========================================"
 
   if [[ "$RUN_FEATURES" == "1" ]]; then
-    "$PYTHON_BIN" experiments/detection/project2_2612/analyze_features.py \
-      "$run_dir" \
-      --checkpoint "$CHECKPOINT" \
-      --split "$SPLIT" \
-      --max-images "$MAX_IMAGES" \
-      --device "$DEVICE"
+    IFS=',' read -r -a SPLIT_LIST <<< "$SPLIT"
+    for sp in "${SPLIT_LIST[@]}"; do
+      sp="${sp//[[:space:]]/}"
+      [[ -z "$sp" ]] && continue
+      "$PYTHON_BIN" experiments/detection/project2_2612/analyze_features.py \
+        "$run_dir" \
+        --checkpoint "$CHECKPOINT" \
+        --split "$sp" \
+        --max-images "$MAX_IMAGES" \
+        --seed "$ANALYSIS_SEED" \
+        --device "$DEVICE"
+    done
   else
     echo "[skip] analyze_features.py (RUN_FEATURES=$RUN_FEATURES)"
   fi
