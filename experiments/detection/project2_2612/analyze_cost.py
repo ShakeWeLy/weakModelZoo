@@ -1,15 +1,24 @@
-"""Report YOLO11 module parameters, FLOPs estimates, and repeated latency."""
+"""Report YOLO11 module parameters, FLOPs estimates, and repeated latency.
+
+Supports both coarse stage-level reporting and fine-grained hierarchical
+decomposition of Backbone stages (including Stage5 Conv / C3k2+C3K / SPPF /
+C2PSA+PSABlock+Attention), Neck blocks, and Detect Head branches, while
+remaining compatible with both current ``PSABlock`` (``attn``) and
+``PSABlockLegacy`` (``attention`` + ``shortcut``) checkpoints.
+"""
 
 from __future__ import annotations
 
 import argparse
 import csv
 import json
+import statistics
 import sys
 from pathlib import Path
 from typing import Any
 
 import torch
+from torch import nn
 
 PROJECT_DIR = Path(__file__).resolve().parent
 ROOT = PROJECT_DIR.parents[2]
@@ -18,25 +27,255 @@ if str(ROOT) not in sys.path:
 if str(PROJECT_DIR) not in sys.path:
     sys.path.insert(0, str(PROJECT_DIR))
 
-from src.analysis import measure_module_cost  # noqa: E402
+from src.analysis import count_parameters, measure_module_cost  # noqa: E402
+from src.models.detection.YOLO.yolo11_common import PSABlockLegacy  # noqa: E402
 from trainer.models import build_model  # noqa: E402
 
 
-# Backbone stem is the first downsampling stage in this YOLO11 implementation.
-COST_MODULES = (
-    ("Backbone", "backbone", "group"),
-    ("Neck", "neck", "group"),
-    ("Detect Head", "detect", "group"),
-    ("Backbone/stage1 (stem)", "backbone.stem", "stage"),
-    ("Backbone/stage2", "backbone.stage2", "stage"),
-    ("Backbone/stage3", "backbone.stage3", "stage"),
-    ("Backbone/stage4", "backbone.stage4", "stage"),
-    ("Backbone/stage5", "backbone.stage5", "stage"),
-    ("Backbone/stage5/conv", "backbone.stage5.0", "stage5_block"),
-    ("Backbone/stage5/c3k2", "backbone.stage5.1", "stage5_block"),
-    ("Backbone/stage5/sppf", "backbone.stage5.2", "stage5_block"),
-    ("Backbone/stage5/c2psa", "backbone.stage5.3", "stage5_block"),
+# Hierarchical module specification: (label, module_path, kind, parent_module_path)
+# module_path == "" denotes the root YOLO11 model.
+COARSE_COST_MODULES: tuple[tuple[str, str, str, str], ...] = (
+    ("Full Model (YOLO11)", "", "model", ""),
+    ("Backbone", "backbone", "group", ""),
+    ("Neck", "neck", "group", ""),
+    ("Detect Head", "detect", "group", ""),
+    ("Backbone/stage1 (stem)", "backbone.stem", "stage", "backbone"),
+    ("Backbone/stage2", "backbone.stage2", "stage", "backbone"),
+    ("Backbone/stage3", "backbone.stage3", "stage", "backbone"),
+    ("Backbone/stage4", "backbone.stage4", "stage", "backbone"),
+    ("Backbone/stage5", "backbone.stage5", "stage", "backbone"),
+    ("Backbone/stage5/conv", "backbone.stage5.0", "stage5_block", "backbone.stage5"),
+    ("Backbone/stage5/c3k2", "backbone.stage5.1", "stage5_block", "backbone.stage5"),
+    ("Backbone/stage5/sppf", "backbone.stage5.2", "stage5_block", "backbone.stage5"),
+    ("Backbone/stage5/c2psa", "backbone.stage5.3", "stage5_block", "backbone.stage5"),
 )
+
+
+def _c2psa_specs(modules: dict[str, nn.Module]) -> list[tuple[str, str, str, str]]:
+    """Build C2PSA breakdown specs supporting both PSABlock (.attn) and PSABlockLegacy (.attention)."""
+    specs: list[tuple[str, str, str, str]] = [
+        ("Backbone/stage5/c2psa.cv1", "backbone.stage5.3.cv1", "leaf", "backbone.stage5.3"),
+    ]
+    for psa in ("psa1", "psa2"):
+        p_path = f"backbone.stage5.3.{psa}"
+        p_lbl = f"Backbone/stage5/c2psa.{psa}"
+        specs.append((f"{p_lbl} (PSABlock)", p_path, "block", "backbone.stage5.3"))
+
+        attn_attr = "attn" if f"{p_path}.attn" in modules else "attention"
+        a_path = f"{p_path}.{attn_attr}"
+        a_lbl = f"{p_lbl}.{attn_attr}"
+        if a_path in modules:
+            specs.extend([
+                (a_lbl, a_path, "subblock", p_path),
+                (f"{a_lbl}.qkv", f"{a_path}.qkv", "leaf", a_path),
+                (f"{a_lbl}.cv_residual", f"{a_path}.cv_residual", "leaf", a_path),
+            ])
+
+        f_path = f"{p_path}.ffn"
+        f_lbl = f"{p_lbl}.ffn"
+        if f_path in modules:
+            specs.extend([
+                (f_lbl, f_path, "subblock", p_path),
+                (f"{f_lbl}.0", f"{f_path}.0", "leaf", f_path),
+                (f"{f_lbl}.1", f"{f_path}.1", "leaf", f_path),
+            ])
+
+        sc_path = f"{p_path}.shortcut"
+        if sc_path in modules:
+            specs.append((f"{p_lbl}.shortcut", sc_path, "leaf", p_path))
+
+    specs.append(("Backbone/stage5/c2psa.cv2", "backbone.stage5.3.cv2", "leaf", "backbone.stage5.3"))
+    return [item for item in specs if item[1] in modules]
+
+
+STATIC_SUBMODULE_SPECS_BEFORE_C2PSA: tuple[tuple[str, str, str, str], ...] = (
+    # ---- Backbone Stage 2 (/4, 160x160) ----
+    ("Backbone/stage2/0_down_conv", "backbone.stage2.0", "substage", "backbone.stage2"),
+    ("Backbone/stage2/1_c3k2", "backbone.stage2.1", "substage", "backbone.stage2"),
+    ("Backbone/stage2/1_c3k2.cv1", "backbone.stage2.1.cv1", "leaf", "backbone.stage2.1"),
+    ("Backbone/stage2/1_c3k2.m.0 (Bottleneck)", "backbone.stage2.1.m.0", "block", "backbone.stage2.1"),
+    ("Backbone/stage2/1_c3k2.cv2", "backbone.stage2.1.cv2", "leaf", "backbone.stage2.1"),
+    # ---- Backbone Stage 3 (/8, P3 80x80) ----
+    ("Backbone/stage3/0_down_conv", "backbone.stage3.0", "substage", "backbone.stage3"),
+    ("Backbone/stage3/1_c3k2", "backbone.stage3.1", "substage", "backbone.stage3"),
+    ("Backbone/stage3/1_c3k2.cv1", "backbone.stage3.1.cv1", "leaf", "backbone.stage3.1"),
+    ("Backbone/stage3/1_c3k2.m.0 (Bottleneck)", "backbone.stage3.1.m.0", "block", "backbone.stage3.1"),
+    ("Backbone/stage3/1_c3k2.cv2", "backbone.stage3.1.cv2", "leaf", "backbone.stage3.1"),
+    # ---- Backbone Stage 4 (/16, P4 40x40) ----
+    ("Backbone/stage4/0_down_conv", "backbone.stage4.0", "substage", "backbone.stage4"),
+    ("Backbone/stage4/1_c3k2", "backbone.stage4.1", "substage", "backbone.stage4"),
+    ("Backbone/stage4/1_c3k2.cv1", "backbone.stage4.1.cv1", "leaf", "backbone.stage4.1"),
+    ("Backbone/stage4/1_c3k2.m.0 (Bottleneck)", "backbone.stage4.1.m.0", "block", "backbone.stage4.1"),
+    ("Backbone/stage4/1_c3k2.cv2", "backbone.stage4.1.cv2", "leaf", "backbone.stage4.1"),
+    # ---- Backbone Stage 5 (/32, P5 20x20): C3k2/C3K + SPPF ----
+    ("Backbone/stage5/c3k2.cv1", "backbone.stage5.1.cv1", "leaf", "backbone.stage5.1"),
+    ("Backbone/stage5/c3k2.m.0 (C3K)", "backbone.stage5.1.m.0", "block", "backbone.stage5.1"),
+    ("Backbone/stage5/c3k2.m.0.cv1", "backbone.stage5.1.m.0.cv1", "leaf", "backbone.stage5.1.m.0"),
+    ("Backbone/stage5/c3k2.m.0.cv2", "backbone.stage5.1.m.0.cv2", "leaf", "backbone.stage5.1.m.0"),
+    ("Backbone/stage5/c3k2.m.0.m.0 (Bottleneck)", "backbone.stage5.1.m.0.m.0", "subblock", "backbone.stage5.1.m.0"),
+    ("Backbone/stage5/c3k2.m.0.m.1 (Bottleneck)", "backbone.stage5.1.m.0.m.1", "subblock", "backbone.stage5.1.m.0"),
+    ("Backbone/stage5/c3k2.m.0.cv3", "backbone.stage5.1.m.0.cv3", "leaf", "backbone.stage5.1.m.0"),
+    ("Backbone/stage5/c3k2.cv2", "backbone.stage5.1.cv2", "leaf", "backbone.stage5.1"),
+    ("Backbone/stage5/sppf.cv1", "backbone.stage5.2.cv1", "leaf", "backbone.stage5.2"),
+    ("Backbone/stage5/sppf.m (MaxPool5x5 x3)", "backbone.stage5.2.m", "leaf", "backbone.stage5.2"),
+    ("Backbone/stage5/sppf.cv2", "backbone.stage5.2.cv2", "leaf", "backbone.stage5.2"),
+)
+
+STATIC_SUBMODULE_SPECS_AFTER_C2PSA: tuple[tuple[str, str, str, str], ...] = (
+    # ---- Neck (PANet) ----
+    ("Neck/reduce5", "neck.reduce5", "substage", "neck"),
+    ("Neck/upsample (shared x2)", "neck.up", "substage", "neck"),
+    ("Neck/c3k2_p4", "neck.c3k2_p4", "substage", "neck"),
+    ("Neck/c3k2_p4.cv1", "neck.c3k2_p4.cv1", "leaf", "neck.c3k2_p4"),
+    ("Neck/c3k2_p4.m.0 (Bottleneck)", "neck.c3k2_p4.m.0", "block", "neck.c3k2_p4"),
+    ("Neck/c3k2_p4.cv2", "neck.c3k2_p4.cv2", "leaf", "neck.c3k2_p4"),
+    ("Neck/reduce4", "neck.reduce4", "substage", "neck"),
+    ("Neck/c3k2_p3", "neck.c3k2_p3", "substage", "neck"),
+    ("Neck/c3k2_p3.cv1", "neck.c3k2_p3.cv1", "leaf", "neck.c3k2_p3"),
+    ("Neck/c3k2_p3.m.0 (Bottleneck)", "neck.c3k2_p3.m.0", "block", "neck.c3k2_p3"),
+    ("Neck/c3k2_p3.cv2", "neck.c3k2_p3.cv2", "leaf", "neck.c3k2_p3"),
+    ("Neck/down3", "neck.down3", "substage", "neck"),
+    ("Neck/c3k2_n4", "neck.c3k2_n4", "substage", "neck"),
+    ("Neck/c3k2_n4.cv1", "neck.c3k2_n4.cv1", "leaf", "neck.c3k2_n4"),
+    ("Neck/c3k2_n4.m.0 (Bottleneck)", "neck.c3k2_n4.m.0", "block", "neck.c3k2_n4"),
+    ("Neck/c3k2_n4.cv2", "neck.c3k2_n4.cv2", "leaf", "neck.c3k2_n4"),
+    ("Neck/down4", "neck.down4", "substage", "neck"),
+    ("Neck/c3k2_n5", "neck.c3k2_n5", "substage", "neck"),
+    ("Neck/c3k2_n5.cv1", "neck.c3k2_n5.cv1", "leaf", "neck.c3k2_n5"),
+    ("Neck/c3k2_n5.m.0 (Bottleneck)", "neck.c3k2_n5.m.0", "block", "neck.c3k2_n5"),
+    ("Neck/c3k2_n5.cv2", "neck.c3k2_n5.cv2", "leaf", "neck.c3k2_n5"),
+    # ---- Detect Head (Task-Aligned DFL) ----
+    ("Detect/cv2 (Box branch all scales)", "detect.cv2", "substage", "detect"),
+    ("Detect/cv2.0 (Box P3 80x80)", "detect.cv2.0", "block", "detect.cv2"),
+    ("Detect/cv2.0.0 (Conv3x3)", "detect.cv2.0.0", "leaf", "detect.cv2.0"),
+    ("Detect/cv2.0.1 (Conv3x3)", "detect.cv2.0.1", "leaf", "detect.cv2.0"),
+    ("Detect/cv2.0.2 (Conv1x1)", "detect.cv2.0.2", "leaf", "detect.cv2.0"),
+    ("Detect/cv2.1 (Box P4 40x40)", "detect.cv2.1", "block", "detect.cv2"),
+    ("Detect/cv2.1.0 (Conv3x3)", "detect.cv2.1.0", "leaf", "detect.cv2.1"),
+    ("Detect/cv2.1.1 (Conv3x3)", "detect.cv2.1.1", "leaf", "detect.cv2.1"),
+    ("Detect/cv2.1.2 (Conv1x1)", "detect.cv2.1.2", "leaf", "detect.cv2.1"),
+    ("Detect/cv2.2 (Box P5 20x20)", "detect.cv2.2", "block", "detect.cv2"),
+    ("Detect/cv2.2.0 (Conv3x3)", "detect.cv2.2.0", "leaf", "detect.cv2.2"),
+    ("Detect/cv2.2.1 (Conv3x3)", "detect.cv2.2.1", "leaf", "detect.cv2.2"),
+    ("Detect/cv2.2.2 (Conv1x1)", "detect.cv2.2.2", "leaf", "detect.cv2.2"),
+    ("Detect/cv3 (Cls branch all scales)", "detect.cv3", "substage", "detect"),
+    ("Detect/cv3.0 (Cls P3 80x80)", "detect.cv3.0", "block", "detect.cv3"),
+    ("Detect/cv3.0.0 (Conv3x3)", "detect.cv3.0.0", "leaf", "detect.cv3.0"),
+    ("Detect/cv3.0.1 (Conv3x3)", "detect.cv3.0.1", "leaf", "detect.cv3.0"),
+    ("Detect/cv3.0.2 (Conv1x1)", "detect.cv3.0.2", "leaf", "detect.cv3.0"),
+    ("Detect/cv3.1 (Cls P4 40x40)", "detect.cv3.1", "block", "detect.cv3"),
+    ("Detect/cv3.1.0 (Conv3x3)", "detect.cv3.1.0", "leaf", "detect.cv3.1"),
+    ("Detect/cv3.1.1 (Conv3x3)", "detect.cv3.1.1", "leaf", "detect.cv3.1"),
+    ("Detect/cv3.1.2 (Conv1x1)", "detect.cv3.1.2", "leaf", "detect.cv3.1"),
+    ("Detect/cv3.2 (Cls P5 20x20)", "detect.cv3.2", "block", "detect.cv3"),
+    ("Detect/cv3.2.0 (Conv3x3)", "detect.cv3.2.0", "leaf", "detect.cv3.2"),
+    ("Detect/cv3.2.1 (Conv3x3)", "detect.cv3.2.1", "leaf", "detect.cv3.2"),
+    ("Detect/cv3.2.2 (Conv1x1)", "detect.cv3.2.2", "leaf", "detect.cv3.2"),
+    ("Detect/dfl", "detect.dfl", "substage", "detect"),
+)
+
+
+def _resolve_target_specs(model: nn.Module, detail: str) -> tuple[tuple[str, str, str, str], ...]:
+    modules = dict(model.named_modules())
+    missing_coarse = [name for _, name, _, _ in COARSE_COST_MODULES if name not in modules]
+    if missing_coarse:
+        raise KeyError(f"模型结构缺少目标模块: {', '.join(missing_coarse)}")
+    if detail == "coarse":
+        return COARSE_COST_MODULES
+    specs: list[tuple[str, str, str, str]] = list(COARSE_COST_MODULES)
+    specs.extend(item for item in STATIC_SUBMODULE_SPECS_BEFORE_C2PSA if item[1] in modules)
+    specs.extend(_c2psa_specs(modules))
+    specs.extend(item for item in STATIC_SUBMODULE_SPECS_AFTER_C2PSA if item[1] in modules)
+    return tuple(specs)
+
+
+def _maybe_adapt_legacy_c2psa(model: nn.Module, state_dict: dict[str, Any]) -> bool:
+    """Swap PSABlock -> PSABlockLegacy when loading an older checkpoint."""
+    is_legacy = any(".psa1.attention." in k or ".psa2.attention." in k for k in state_dict)
+    if not is_legacy:
+        return False
+    c2psa = getattr(getattr(model, "backbone", None), "stage5", [None] * 4)[3]
+    if c2psa is not None and hasattr(c2psa, "psa1") and hasattr(c2psa, "psa2"):
+        c1 = c2psa.cv1.block[0].in_channels
+        c2psa.psa1 = PSABlockLegacy(c1 // 2)
+        c2psa.psa2 = PSABlockLegacy(c1 // 2)
+    return True
+
+
+class _MultiCallReplay(nn.Module):
+    """Replay all captured forward calls of a module during one network pass."""
+
+    def __init__(self, target: nn.Module, call_inputs: list[tuple[Any, ...]]) -> None:
+        super().__init__()
+        self.target = target
+        self.call_inputs = call_inputs
+
+    def forward(self) -> list[Any]:
+        return [self.target(*inp) for inp in self.call_inputs]
+
+
+def _format_shapes(obj: Any) -> Any:
+    if isinstance(obj, torch.Tensor):
+        return "x".join(str(d) for d in obj.shape)
+    if isinstance(obj, (tuple, list)):
+        return [_format_shapes(x) for x in obj]
+    if isinstance(obj, dict):
+        return {k: _format_shapes(v) for k, v in obj.items()}
+    return type(obj).__name__
+
+
+def _measure_cuda_graph_ms(
+    callable_mod: nn.Module,
+    inputs: tuple[Any, ...],
+    *,
+    device: torch.device,
+    runs: int,
+    warmup: int,
+    iterations: int,
+) -> dict[str, Any] | None:
+    """Measure pure GPU kernel replay latency via CUDA Graph when supported."""
+    if device.type != "cuda":
+        return None
+    # Detect._decode_for_nms -> make_anchors calls float(strides[i]) on a CUDA
+    # buffer, which triggers a host-device sync and is forbidden during capture.
+    if any(sub.__class__.__name__ == "Detect" for sub in callable_mod.modules()):
+        return None
+    try:
+        s = torch.cuda.Stream(device=device)
+        s.wait_stream(torch.cuda.current_stream(device))
+        with torch.inference_mode():
+            with torch.cuda.stream(s):
+                for _ in range(max(warmup, 5)):
+                    callable_mod(*inputs)
+            torch.cuda.current_stream(device).wait_stream(s)
+            torch.cuda.synchronize(device)
+
+            graph = torch.cuda.CUDAGraph()
+            with torch.cuda.graph(graph, stream=s):
+                callable_mod(*inputs)
+            torch.cuda.synchronize(device)
+
+            run_times: list[float] = []
+            for _ in range(runs):
+                for _ in range(max(warmup, 3)):
+                    graph.replay()
+                torch.cuda.synchronize(device)
+                start = torch.cuda.Event(enable_timing=True)
+                end = torch.cuda.Event(enable_timing=True)
+                start.record()
+                for _ in range(iterations):
+                    graph.replay()
+                end.record()
+                end.synchronize()
+                run_times.append(float(start.elapsed_time(end) / iterations))
+        return {
+            "graph_latency_runs_ms": run_times,
+            "graph_latency_mean_ms": statistics.fmean(run_times),
+            "graph_latency_std_ms": statistics.stdev(run_times) if len(run_times) > 1 else 0.0,
+        }
+    except Exception:
+        torch.cuda.current_stream(device)
+        return None
 
 
 def parse_args() -> argparse.Namespace:
@@ -49,6 +288,17 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--runs", type=int, default=3, help="独立计时轮数，默认 3")
     parser.add_argument("--warmup", type=int, default=3, help="每轮预热次数")
     parser.add_argument("--iterations", type=int, default=10, help="每轮计时前向次数")
+    parser.add_argument(
+        "--detail",
+        choices=("coarse", "full"),
+        default="full",
+        help="coarse 仅输出顶层、stage 与 stage5_block；full 进一步拆解 stage2-5/SPPF/C2PSA/Neck/Detect 子模块",
+    )
+    parser.add_argument(
+        "--no-cuda-graph",
+        action="store_true",
+        help="关闭额外的 CUDA Graph 纯 GPU 核耗时测量",
+    )
     parser.add_argument("--output-dir", type=Path, default=None)
     return parser.parse_args()
 
@@ -72,25 +322,28 @@ def _resolve_device(requested: str | None) -> torch.device:
     return torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
 
-def _capture_inputs(model: torch.nn.Module, image: torch.Tensor) -> dict[str, tuple[Any, ...]]:
+def _capture_invocations(
+    model: nn.Module,
+    image: torch.Tensor,
+    target_specs: tuple[tuple[str, str, str, str], ...],
+) -> tuple[dict[str, list[tuple[Any, ...]]], dict[str, list[Any]]]:
     modules = dict(model.named_modules())
-    missing = [name for _, name, _ in COST_MODULES if name not in modules]
-    if missing:
-        raise KeyError(f"模型结构缺少目标模块: {', '.join(missing)}")
-    captured: dict[str, tuple[Any, ...]] = {}
+    captured_inputs: dict[str, list[tuple[Any, ...]]] = {name: [] for _, name, _, _ in target_specs}
+    captured_out_shapes: dict[str, list[Any]] = {name: [] for _, name, _, _ in target_specs}
     handles = []
-    for _, name, _ in COST_MODULES:
-        def save_input(_module, inputs, module_name=name):
-            captured[module_name] = inputs
+    for _, name, _, _ in target_specs:
+        def save_io(_module: nn.Module, inputs: tuple[Any, ...], output: Any, module_name: str = name) -> None:
+            captured_inputs[module_name].append(inputs)
+            captured_out_shapes[module_name].append(_format_shapes(output))
 
-        handles.append(modules[name].register_forward_pre_hook(save_input))
+        handles.append(modules[name].register_forward_hook(save_io))
     try:
         with torch.inference_mode():
             model(image)
     finally:
         for handle in handles:
             handle.remove()
-    return captured
+    return captured_inputs, captured_out_shapes
 
 
 def analyze(args: argparse.Namespace) -> Path:
@@ -109,24 +362,150 @@ def analyze(args: argparse.Namespace) -> Path:
     image_size = int(args.image_size or cfg["dataset"]["image_size"])
     state = torch.load(checkpoint_path, map_location="cpu", weights_only=False)
     model = build_model(cfg, int(state.get("nc", cfg.get("dataset", {}).get("nc", 80))))
+    used_legacy_c2psa = _maybe_adapt_legacy_c2psa(model, state["model"])
     model.load_state_dict(state["model"])
     model.to(device).eval()
 
+    detail = getattr(args, "detail", "full")
+    no_cuda_graph = bool(getattr(args, "no_cuda_graph", False))
+    target_specs = _resolve_target_specs(model, detail)
+
     image = torch.zeros(args.batch_size, 3, image_size, image_size, device=device)
-    inputs = _capture_inputs(model, image)
+    captured_inputs, captured_out_shapes = _capture_invocations(model, image, target_specs)
     modules = dict(model.named_modules())
+
+    total_model_params = count_parameters(model)["total"]
     results: list[dict[str, Any]] = []
-    for label, module_name, kind in COST_MODULES:
+    root_flops = 0
+    for label, module_name, kind, parent_name in target_specs:
         print(f"分析模块: {label}")
-        result = measure_module_cost(
-            modules[module_name],
-            inputs[module_name],
-            runs=args.runs,
-            warmup=args.warmup,
-            iterations=args.iterations,
-            device=device,
-        )
-        results.append({"label": label, "module": module_name, "kind": kind, **result})
+        mod = modules[module_name]
+        call_list = captured_inputs[module_name]
+        calls_per_forward = len(call_list)
+
+        if calls_per_forward == 0:
+            child_mods_and_inputs = [
+                (modules[sub_name], captured_inputs[sub_name])
+                for _, sub_name, _, sub_parent in target_specs
+                if sub_parent == module_name and len(captured_inputs[sub_name]) > 0
+            ]
+            if isinstance(mod, nn.ModuleList) and child_mods_and_inputs:
+                class _ModuleListReplay(nn.Module):
+                    def __init__(self, target_ml: nn.Module, items: list[tuple[nn.Module, list[tuple[Any, ...]]]]) -> None:
+                        super().__init__()
+                        self.target_ml = target_ml
+                        self.items = items
+
+                    def forward(self) -> list[Any]:
+                        out = []
+                        for child_m, child_inps in self.items:
+                            for inp in child_inps:
+                                out.append(child_m(*inp))
+                        return out
+
+                replay_ml = _ModuleListReplay(mod, child_mods_and_inputs)
+                cost = measure_module_cost(
+                    replay_ml,
+                    (),
+                    runs=args.runs,
+                    warmup=args.warmup,
+                    iterations=args.iterations,
+                    device=device,
+                )
+                graph_cost = (
+                    None
+                    if no_cuda_graph
+                    else _measure_cuda_graph_ms(
+                        replay_ml, (), device=device, runs=args.runs, warmup=args.warmup, iterations=args.iterations
+                    )
+                )
+                in_shape_desc = [_format_shapes(inp) for _, inps in child_mods_and_inputs for inp in inps]
+                out_shape_desc = [
+                    captured_out_shapes[sub_name]
+                    for _, sub_name, _, sub_parent in target_specs
+                    if sub_parent == module_name and len(captured_inputs[sub_name]) > 0
+                ]
+                calls_per_forward = 1
+            else:
+                params = count_parameters(mod)
+                cost = {
+                    "parameters_total": params["total"],
+                    "parameters_trainable": params["trainable"],
+                    "estimated_flops_per_forward": 0,
+                    "latency_runs_ms": [0.0] * args.runs,
+                    "latency_mean_ms": 0.0,
+                    "latency_std_ms": 0.0,
+                }
+                graph_cost = {
+                    "graph_latency_runs_ms": [0.0] * args.runs,
+                    "graph_latency_mean_ms": 0.0,
+                    "graph_latency_std_ms": 0.0,
+                } if (device.type == "cuda" and not no_cuda_graph) else None
+                in_shape_desc = []
+                out_shape_desc = []
+        elif calls_per_forward == 1:
+            cost = measure_module_cost(
+                mod,
+                call_list[0],
+                runs=args.runs,
+                warmup=args.warmup,
+                iterations=args.iterations,
+                device=device,
+            )
+            graph_cost = (
+                None
+                if no_cuda_graph
+                else _measure_cuda_graph_ms(
+                    mod, call_list[0], device=device, runs=args.runs, warmup=args.warmup, iterations=args.iterations
+                )
+            )
+            in_shape_desc = _format_shapes(call_list[0])
+            out_shape_desc = captured_out_shapes[module_name][0]
+        else:
+            replay = _MultiCallReplay(mod, call_list)
+            cost = measure_module_cost(
+                replay,
+                (),
+                runs=args.runs,
+                warmup=args.warmup,
+                iterations=args.iterations,
+                device=device,
+            )
+            graph_cost = (
+                None
+                if no_cuda_graph
+                else _measure_cuda_graph_ms(
+                    replay, (), device=device, runs=args.runs, warmup=args.warmup, iterations=args.iterations
+                )
+            )
+            in_shape_desc = [_format_shapes(inp) for inp in call_list]
+            out_shape_desc = captured_out_shapes[module_name]
+
+        if module_name == "":
+            root_flops = int(cost["estimated_flops_per_forward"])
+
+        row: dict[str, Any] = {
+            "label": label,
+            "module": module_name or "<root>",
+            "parent": parent_name or ("<none>" if module_name == "" else "<root>"),
+            "type": type(mod).__name__,
+            "kind": kind,
+            "calls_per_forward": calls_per_forward,
+            "input_shapes": in_shape_desc,
+            "output_shapes": out_shape_desc,
+            "parameters_total": cost["parameters_total"],
+            "parameters_trainable": cost["parameters_trainable"],
+            "parameters_pct": round(100.0 * cost["parameters_total"] / total_model_params, 4) if total_model_params else 0.0,
+            "estimated_flops_per_forward": cost["estimated_flops_per_forward"],
+            "flops_pct": round(100.0 * cost["estimated_flops_per_forward"] / root_flops, 4) if root_flops else 0.0,
+            "latency_mean_ms": cost["latency_mean_ms"],
+            "latency_std_ms": cost["latency_std_ms"],
+            "latency_runs_ms": cost["latency_runs_ms"],
+            "graph_latency_mean_ms": graph_cost["graph_latency_mean_ms"] if graph_cost else None,
+            "graph_latency_std_ms": graph_cost["graph_latency_std_ms"] if graph_cost else None,
+            "graph_latency_runs_ms": graph_cost["graph_latency_runs_ms"] if graph_cost else None,
+        }
+        results.append(row)
 
     out_dir = args.output_dir or (
         run_dir / "module_cost" / f"{args.checkpoint}_img{image_size}_b{args.batch_size}"
@@ -134,26 +513,60 @@ def analyze(args: argparse.Namespace) -> Path:
     out_dir = out_dir.expanduser().resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
     fields = (
-        "label", "module", "kind", "parameters_total", "parameters_trainable",
-        "estimated_flops_per_forward", "latency_mean_ms", "latency_std_ms", "latency_runs_ms",
+        "label",
+        "module",
+        "parent",
+        "type",
+        "kind",
+        "calls_per_forward",
+        "input_shapes",
+        "output_shapes",
+        "parameters_total",
+        "parameters_trainable",
+        "parameters_pct",
+        "estimated_flops_per_forward",
+        "flops_pct",
+        "latency_mean_ms",
+        "latency_std_ms",
+        "latency_runs_ms",
+        "graph_latency_mean_ms",
+        "graph_latency_std_ms",
+        "graph_latency_runs_ms",
     )
+    json_cols = {"input_shapes", "output_shapes", "latency_runs_ms", "graph_latency_runs_ms"}
     with (out_dir / "module_cost.csv").open("w", newline="", encoding="utf-8-sig") as f:
         writer = csv.DictWriter(f, fieldnames=fields)
         writer.writeheader()
         for row in results:
-            writer.writerow({key: json.dumps(row[key]) if key == "latency_runs_ms" else row[key] for key in fields})
+            writer.writerow(
+                {
+                    key: (json.dumps(row[key], ensure_ascii=False) if key in json_cols else row[key])
+                    for key in fields
+                }
+            )
 
     summary = {
         "run_dir": str(run_dir),
         "checkpoint": str(checkpoint_path),
         "model": cfg.get("model", {}).get("display_name"),
+        "c2psa_variant": "legacy" if used_legacy_c2psa else "current",
+        "detail": detail,
         "device": str(device),
+        "gpu_name": torch.cuda.get_device_name(device) if device.type == "cuda" else None,
         "input_shape": list(image.shape),
         "independent_runs": args.runs,
         "warmup_iterations": args.warmup,
         "timed_iterations_per_run": args.iterations,
-        "flops_note": "PyTorch Profiler estimate; unsupported operators may be omitted.",
-        "parameter_note": "Backbone/Neck/Detect Head rows include their child modules, and Backbone/stage5 includes its stage5_block rows; do not sum parent and child rows.",
+        "flops_note": (
+            "PyTorch Profiler estimate across actual forward invocations; "
+            "modules invoked multiple times (e.g., SPPF MaxPool x3, Neck.reduce4 x2, Neck.up x2) "
+            "reflect total cost per network forward; uninvoked modules report calls_per_forward=0."
+        ),
+        "parameter_note": (
+            "Parent rows (Full Model, Backbone, Neck, Detect Head, stage*, C3k2, SPPF, C2PSA, PSABlock) "
+            "include their child modules and Backbone/stage5 includes its stage5_block rows; "
+            "do not sum parent and child rows."
+        ),
         "modules": results,
     }
     (out_dir / "summary.json").write_text(
@@ -173,6 +586,8 @@ def analyze_run(
     runs: int = 3,
     warmup: int = 3,
     iterations: int = 10,
+    detail: str = "full",
+    no_cuda_graph: bool = False,
 ) -> Path:
     """Convenience entry point used by ``train.py``."""
     return analyze(argparse.Namespace(
@@ -184,6 +599,8 @@ def analyze_run(
         runs=runs,
         warmup=warmup,
         iterations=iterations,
+        detail=detail,
+        no_cuda_graph=no_cuda_graph,
         output_dir=None,
     ))
 
