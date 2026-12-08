@@ -109,16 +109,13 @@ class Trainer:
         self.scheduler = build_scheduler(hp, self.optimizer, self.num_epochs)
         self.scaler = torch.amp.GradScaler("cuda", enabled=self.use_amp)
 
-        self.use_ema = bool(tr.get("ema", False))
-        self.ema = ModelEMA(self.model, float(tr.get("ema_decay", 0.9999)), float(tr.get("ema_tau", 2000))) \
-            if self.use_ema else None
-        self.eval_model = self.ema.ema if self.ema is not None else self.model
+        self.val_interval = int(tr.get("val_interval", 1))
+        self.val_last_epochs = int(tr.get("val_last_epochs", 0))
+        if self.val_interval < 0 or self.val_last_epochs < 0:
+            raise ValueError(
+                f"train.val_interval/val_last_epochs 不能为负数，当前 {self.val_interval}/{self.val_last_epochs}"
+            )
 
-        # 官方风格的 warmup：前 warmup_epochs 线性升温，bias 组 lr 从 warmup_bias_lr 降到目标值，动量从 warmup_momentum 升到目标值
-        self.warmup_epochs = float(hp.get("warmup_epochs", 0.0))
-        self.warmup_bias_lr = float(hp.get("warmup_bias_lr", 0.1))
-        self.warmup_momentum = float(hp.get("warmup_momentum", 0.8))
-        self.momentum = float(hp.get("momentum", 0.937))
         self.full_nb = len(self.train_loader)
         if self.limit_batches > 0:
             self.epoch_batches = min(self.limit_batches, self.full_nb)
@@ -127,7 +124,30 @@ class Trainer:
         else:
             self.epoch_batches = 0
         self.nb = self.epoch_batches if self.epoch_batches else self.full_nb
-        self.nw = max(round(self.warmup_epochs * self.nb), 100) if self.warmup_epochs > 0 else 0
+
+        raw_ema_tau = float(tr.get("ema_tau", 2000))
+        self.ema_tau = (
+            max(1.0, raw_ema_tau * (self.nb / max(self.full_nb, 1)))
+            if self.epoch_batches
+            else raw_ema_tau
+        )
+        self.use_ema = bool(tr.get("ema", False))
+        self.ema = ModelEMA(self.model, float(tr.get("ema_decay", 0.9999)), self.ema_tau) \
+            if self.use_ema else None
+        self.eval_model = self.ema.ema if self.ema is not None else self.model
+
+        # 官方风格的 warmup：按全量 batch 数保底热身步数，避免 --fast 抽样把 warmup 缩水导致早期炸梯度
+        self.warmup_epochs = float(hp.get("warmup_epochs", 0.0))
+        self.warmup_bias_lr = float(hp.get("warmup_bias_lr", 0.1))
+        self.warmup_momentum = float(hp.get("warmup_momentum", 0.8))
+        self.momentum = float(hp.get("momentum", 0.937))
+        if self.warmup_epochs > 0:
+            total_steps = self.nb * self.num_epochs
+            full_nw = max(round(self.warmup_epochs * self.full_nb), 100)
+            fast_nw = round(self.warmup_epochs * self.nb)
+            self.nw = max(fast_nw, min(full_nw, total_steps // 3)) if self.epoch_batches else full_nw
+        else:
+            self.nw = 0
 
         self.early_stopping = bool(tr.get("early_stopping", False))
         self.patience = int(tr.get("early_stopping_patience", 0))
@@ -162,6 +182,15 @@ class Trainer:
             f"[E{epoch:03d}/{self.num_epochs}] 关闭 Mosaic 数据增强，最后 {self.close_mosaic} 个 epoch 使用原图微调"
         )
 
+    def _should_eval(self, epoch: int) -> bool:
+        if epoch == self.num_epochs:
+            return True
+        if self.val_last_epochs > 0 and epoch > self.num_epochs - self.val_last_epochs:
+            return True
+        if self.val_interval > 0 and epoch % self.val_interval == 0:
+            return True
+        return False
+
     def _batches(self, loader: DataLoader):
         return islice(loader, self.epoch_batches) if self.epoch_batches else loader
 
@@ -176,6 +205,13 @@ class Trainer:
             else:
                 mosaic_desc += f", close_mosaic={self.close_mosaic}(总轮数不足保持开启)"
         clip_desc = f"({self.grad_clip:g})" if self.grad_clip > 0 else ""
+        ema_desc = f"(tau={self.ema_tau:.0f})" if (self.use_ema and self.epoch_batches) else ""
+        if self.val_interval == 1:
+            val_desc = "每轮"
+        elif self.val_interval == 0:
+            val_desc = f"末{max(self.val_last_epochs, 1)}轮"
+        else:
+            val_desc = f"每{self.val_interval}轮" + (f"+末{self.val_last_epochs}轮" if self.val_last_epochs > 0 else "")
         log.info(f"实验 {self.recorder.name} | 模型 {model_cfg['display_name']} ({model_cfg['arch']}"
                  f"-{model_cfg.get('params', {}).get('variant', '')}) | 设备 {self.device}")
         log.info(f"数据 train={len(self.train_set)} / val={len(self.val_set)} 图片 | "
@@ -185,11 +221,12 @@ class Trainer:
             log.info(self.criterion.describe())
         log.info(f"优化器 {self.hp.get('optimizer')} lr={self.hp['learning_rate']} "
                  f"momentum={self.hp.get('momentum')} wd={self.hp.get('weight_decay')} | "
-                 f"调度 {self.hp.get('lr_scheduler')} | epochs={self.num_epochs}")
-        log.info(f"开关 | AMP={_on_off(self.use_amp)} | EMA={_on_off(self.use_ema)} | "
+                 f"调度 {self.hp.get('lr_scheduler')} | epochs={self.num_epochs} | warmup={self.nw}steps")
+        log.info(f"开关 | AMP={_on_off(self.use_amp)} | EMA={_on_off(self.use_ema)}{ema_desc} | "
                  f"数据增强={_on_off(augment)} "
                  f"({mosaic_desc}, fliplr={ds.get('fliplr')}) | "
                  f"梯度裁剪={_on_off(self.grad_clip > 0)}{clip_desc} | "
+                 f"验证={val_desc} | "
                  f"早停={_on_off(self.early_stopping)}"
                  + (f"(patience={self.patience})" if self.early_stopping else ""))
         if self.epoch_batches:
@@ -242,10 +279,16 @@ class Trainer:
 
     def _log_epoch(self, m: Mapping[str, Any]) -> None:
         loss_txt = " ".join(f"{name} {m[name]:.4f}" for name in self.loss_names)
+        if m.get("val_loss") is not None:
+            val_txt = (
+                f"val {m['val_loss']:.4f} | "
+                f"mAP50 {m['map50']:.4f} mAP50-95 {m['map']:.4f} P {m['precision']:.4f} R {m['recall']:.4f}"
+            )
+        else:
+            val_txt = "val skipped"
         self.log.info(
             f"[E{m['epoch']:03d}/{self.num_epochs}] "
-            f"loss {loss_txt} | val {m['val_loss']:.4f} | "
-            f"mAP50 {m['map50']:.4f} mAP50-95 {m['map']:.4f} P {m['precision']:.4f} R {m['recall']:.4f} | "
+            f"loss {loss_txt} | {val_txt} | "
             f"lr {m['lr']:.2e} | {m['seconds']:.1f}s"
         )
 
@@ -253,11 +296,12 @@ class Trainer:
         epoch, w = m["epoch"], self.writer
         for name in self.loss_names:
             w.add_scalar(f"loss/{name}", m[name], epoch)
-        w.add_scalar("loss/val", m["val_loss"], epoch)
-        w.add_scalar("metrics/precision", m["precision"], epoch)
-        w.add_scalar("metrics/recall", m["recall"], epoch)
-        w.add_scalar("metrics/mAP50", m["map50"], epoch)
-        w.add_scalar("metrics/mAP50-95", m["map"], epoch)
+        if m.get("val_loss") is not None:
+            w.add_scalar("loss/val", m["val_loss"], epoch)
+            w.add_scalar("metrics/precision", m["precision"], epoch)
+            w.add_scalar("metrics/recall", m["recall"], epoch)
+            w.add_scalar("metrics/mAP50", m["map50"], epoch)
+            w.add_scalar("metrics/mAP50-95", m["map"], epoch)
         w.add_scalar("lr", m["lr"], epoch)
         w.add_scalar("time/epoch_seconds", m["seconds"], epoch)
         for name, ap in per_class.items():
@@ -280,7 +324,7 @@ class Trainer:
     def fit(self) -> dict[str, Any]:
         self._log_setup()
         self._write_config_text()
-        best, best_loss, best_epoch, stale, completed = -1.0, float("inf"), None, 0, 0
+        best, best_loss, best_epoch, last_map_improved_epoch, stale, completed = -1.0, float("inf"), None, 0, 0, 0
         status = "completed"
         best_metrics: dict[str, Any] | None = None
         last: dict[str, Any] = {}
@@ -290,40 +334,56 @@ class Trainer:
                 start = time.time()
                 lr = self.optimizer.param_groups[0]["lr"]
                 item_vals = self._train_epoch(epoch)
-                val = evaluate(
-                    self.eval_model, self.val_loader, self.device, img_size=self.img_size, names=self.names,
-                    criterion=self.criterion, conf_thres=self.conf_thres, iou_thres=self.iou_thres,
-                    max_det=self.max_det, use_amp=self.use_amp,
+                do_val = self._should_eval(epoch)
+                val = (
+                    evaluate(
+                        self.eval_model, self.val_loader, self.device, img_size=self.img_size, names=self.names,
+                        criterion=self.criterion, conf_thres=self.conf_thres, iou_thres=self.iou_thres,
+                        max_det=self.max_det, use_amp=self.use_amp,
+                    )
+                    if do_val
+                    else {}
                 )
                 completed = epoch
                 last = {
-                    "epoch": epoch, "lr": lr,
+                    "epoch": epoch,
+                    "lr": lr,
                     **dict(zip(self.loss_names, item_vals)),
-                    "val_loss": val.get("val_loss", 0.0), "map50": val["map50"], "map": val["map"],
-                    "precision": val["precision"], "recall": val["recall"],
+                    **(
+                        {
+                            "val_loss": val.get("val_loss", 0.0),
+                            "map50": val["map50"],
+                            "map": val["map"],
+                            "precision": val["precision"],
+                            "recall": val["recall"],
+                        }
+                        if do_val
+                        else {}
+                    ),
                     "seconds": round(time.time() - start, 2),
                 }
                 self._log_epoch(last)
-                self._write_epoch_scalars(last, val["per_class_ap50"])
+                self._write_epoch_scalars(last, val.get("per_class_ap50", {}))
 
                 state = self._state(epoch, val)
                 self.recorder.save_checkpoint("last", state)
-                # best 依据 mAP50-95；mAP 相同（如早期全为 0）时以验证损失更低者为准
-                map_improved = val["map"] > best + self.min_delta
-                loss_better = val["map"] >= best and val["val_loss"] < best_loss
-                if map_improved or loss_better:
-                    best, best_loss, best_epoch = val["map"], val["val_loss"], epoch
-                    best_metrics = dict(last)
-                    stale = 0 if map_improved else stale + 1
-                    self.recorder.save_checkpoint("best", state)
-                    self.log.info(f"  * best mAP50-95={val['map']:.4f} val={val['val_loss']:.4f} "
-                                  f"-> checkpoints/best.pth")
-                else:
-                    stale += 1
+                if do_val:
+                    # best 依据 mAP50-95；mAP 相同（如早期全为 0）时以验证损失更低者为准
+                    map_improved = val["map"] > best + self.min_delta
+                    loss_better = val["map"] >= best and val["val_loss"] < best_loss
+                    if map_improved:
+                        last_map_improved_epoch = epoch
+                    if map_improved or loss_better:
+                        best, best_loss, best_epoch = val["map"], val["val_loss"], epoch
+                        best_metrics = dict(last)
+                        self.recorder.save_checkpoint("best", state)
+                        self.log.info(f"  * best mAP50-95={val['map']:.4f} val={val['val_loss']:.4f} "
+                                      f"-> checkpoints/best.pth")
+                    stale = epoch - last_map_improved_epoch
                 step_scheduler(self.scheduler)
                 self.writer.flush()
 
-                if self.early_stopping and stale >= self.patience:
+                if do_val and self.early_stopping and stale >= self.patience:
                     status = "early_stopped"
                     self.log.info(f"早停: mAP50-95 连续 {stale} epoch 未提升（patience={self.patience}），"
                                   f"在 epoch {epoch} 停止")

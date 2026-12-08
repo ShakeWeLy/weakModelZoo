@@ -8,6 +8,8 @@ YOLO11 训练与验证固定使用 FP32：全局配置和各模型配置均设�
 
 为对齐 Ultralytics 官方稳定训练策略，全局配置默认开启梯度裁剪（`train.grad_clip_norm = 10.0`）以及最后 10 个 epoch 关闭 Mosaic（`dataset.close_mosaic = 10`，当总训练轮数大于该值时生效，最后 N 轮改用完整原图 letterbox + `fliplr` 微调；设为 `0` 可关闭）。
 
+训练期验证默认采用稀疏+末尾密集策略（`train.val_interval = 5`、`train.val_last_epochs = 10`）：每个 epoch 均正常计算并记录训练 loss，每 5 个 epoch 与最后 10 个 epoch 才执行全量 `val` 评估、记录验证指标并刷新 `best.pth`（最后一轮必验证；需要每轮验证时可设 `--set train.val_interval=1`）。
+
 ## 目录
 
 ```text
@@ -59,7 +61,7 @@ bash experiments/detection/project2_2612/run_analysis.sh \
 
 也可传入参数覆盖轮数，例如 `bash experiments/detection/project2_2612/run_yolo11.sh --epochs 50`。
 
-可用 `--set dataset.data_dir=/path/to/data` 覆盖数据目录，或用 `--set model.params.variant=n` 切换规模（n/s/m/l/x）。`--quick` 使用 CPU、1 epoch 和每 epoch 两个 batch，适合检查数据与训练链路；`--fast` 保留全量 `val`（1,500 张）与 GPU 训练，每轮从全量洗牌训练集随机抽取 20% batch（可通过 `--train-fraction` 或 `--limit-batches` 调整，如 `0.1` 或 `44`），且默认生成带 `_fast` 标记的 run 目录避免与全量基线混淆。
+可用 `--set dataset.data_dir=/path/to/data` 覆盖数据目录，或用 `--set model.params.variant=n` 切换规模（n/s/m/l/x）。`--quick` 使用 CPU、1 epoch 和每 epoch 两个 batch，适合检查数据与训练链路；`--fast` 保留全量 `val`（1,500 张）与 GPU 训练，每轮从全量洗牌训练集随机抽取 20% batch（可通过 `--train-fraction` 或 `--limit-batches` 调整，如 `0.1` 或 `44`；warmup 步数会按全量 batch 数保底、EMA `tau` 按采样比例同步缩放以防止前期震荡崩坏），且默认生成带 `_fast` 标记的 run 目录避免与全量基线混淆。
 
 ## 特征冗余分析
 
