@@ -13,6 +13,7 @@ batch_size = 16
 num_workers = 24
 augment = true
 mosaic_prob = 1.0
+close_mosaic = 10                # 对齐 Ultralytics 官方：最后 N 个 epoch 关闭 Mosaic（0 表示全程开启）
 fliplr = 0.5
 
 [hyperparameters]
@@ -39,7 +40,7 @@ tal_beta = 6.0
 device = "cuda"
 seed = 42
 amp = false                    # YOLO11 训练/验证固定使用 FP32，关闭 autocast 与 GradScaler
-grad_clip_norm = 0.0
+grad_clip_norm = 10.0            # 对齐 Ultralytics 官方 max_norm=10.0，抑制早期/强增强梯度尖峰
 limit_batches = 0
 train_fraction = 1.0             # 每轮从全量洗牌训练集抽取的 batch 比例 (0, 1]；limit_batches > 0 时优先后者
 ema = true

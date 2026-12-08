@@ -6,6 +6,8 @@
 
 YOLO11 训练与验证固定使用 FP32：全局配置和各模型配置均设为 `train.amp = false`，因此 `autocast` 与 `GradScaler` 关闭。
 
+为对齐 Ultralytics 官方稳定训练策略，全局配置默认开启梯度裁剪（`train.grad_clip_norm = 10.0`）以及最后 10 个 epoch 关闭 Mosaic（`dataset.close_mosaic = 10`，当总训练轮数大于该值时生效，最后 N 轮改用完整原图 letterbox + `fliplr` 微调；设为 `0` 可关闭）。
+
 ## 目录
 
 ```text

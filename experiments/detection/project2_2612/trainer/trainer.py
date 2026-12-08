@@ -63,6 +63,8 @@ class Trainer:
         if not (0.0 < self.train_fraction <= 1.0):
             raise ValueError(f"train.train_fraction 须在 (0, 1] 范围内，当前 {self.train_fraction}")
         self.grad_clip = float(tr.get("grad_clip_norm", 0.0))
+        if self.grad_clip < 0:
+            raise ValueError(f"train.grad_clip_norm 不能为负数，当前 {self.grad_clip}")
         self.use_amp = bool(tr.get("amp", False)) and device.type == "cuda"
         self.conf_thres = float(test_cfg.get("conf_thres", 0.001))
         self.iou_thres = float(test_cfg.get("iou_thres", 0.6))
@@ -75,6 +77,16 @@ class Trainer:
         augment = bool(ds.get("augment", False))
         mosaic_prob = float(ds.get("mosaic_prob", 0.0)) if augment else 0.0
         fliplr = float(ds.get("fliplr", 0.0)) if augment else 0.0
+        self.close_mosaic = int(ds.get("close_mosaic", 0))
+        if self.close_mosaic < 0:
+            raise ValueError(f"dataset.close_mosaic 不能为负数，当前 {self.close_mosaic}")
+        self.close_mosaic_epoch = (
+            self.num_epochs - self.close_mosaic + 1
+            if (mosaic_prob > 0 and 0 < self.close_mosaic < self.num_epochs)
+            else None
+        )
+        self._mosaic_closed = False
+
         self.train_set = YoloDetDataset(
             data_dir / "images" / "train", data_dir / "labels" / "train", self.img_size,
             train=True, mosaic_prob=mosaic_prob, fliplr=fliplr,
@@ -82,13 +94,13 @@ class Trainer:
         self.val_set = YoloDetDataset(
             data_dir / "images" / "val", data_dir / "labels" / "val", self.img_size, train=False,
         )
-        batch = int(ds["batch_size"])
-        workers = int(ds.get("num_workers", 0))
-        pin = device.type == "cuda"
-        self.train_loader = DataLoader(self.train_set, batch_size=batch, shuffle=True, num_workers=workers,
-                                       collate_fn=collate_fn, pin_memory=pin)
-        self.val_loader = DataLoader(self.val_set, batch_size=batch, shuffle=False, num_workers=workers,
-                                     collate_fn=collate_fn, pin_memory=pin)
+        self._batch_size = int(ds["batch_size"])
+        self._num_workers = int(ds.get("num_workers", 0))
+        self._pin_memory = device.type == "cuda"
+        self.train_loader = self._build_train_loader()
+        self.val_loader = DataLoader(self.val_set, batch_size=self._batch_size, shuffle=False,
+                                     num_workers=self._num_workers, collate_fn=collate_fn,
+                                     pin_memory=self._pin_memory)
 
         self.model = build_model(cfg, self.nc).to(device)
         self.criterion = build_criterion(cfg, self.model, self.img_size).to(device)
@@ -130,12 +142,40 @@ class Trainer:
         path = Path(value)
         return path if path.is_absolute() else (ROOT / path).resolve()
 
+    def _build_train_loader(self) -> DataLoader:
+        return DataLoader(
+            self.train_set,
+            batch_size=self._batch_size,
+            shuffle=True,
+            num_workers=self._num_workers,
+            collate_fn=collate_fn,
+            pin_memory=self._pin_memory,
+        )
+
+    def _maybe_close_mosaic(self, epoch: int) -> None:
+        if self._mosaic_closed or self.close_mosaic_epoch is None or epoch < self.close_mosaic_epoch:
+            return
+        self.train_set.mosaic_prob = 0.0
+        self.train_loader = self._build_train_loader()
+        self._mosaic_closed = True
+        self.log.info(
+            f"[E{epoch:03d}/{self.num_epochs}] 关闭 Mosaic 数据增强，最后 {self.close_mosaic} 个 epoch 使用原图微调"
+        )
+
     def _batches(self, loader: DataLoader):
         return islice(loader, self.epoch_batches) if self.epoch_batches else loader
 
     def _log_setup(self) -> None:
         cfg, log = self.cfg, self.log
         model_cfg, ds = cfg["model"], cfg["dataset"]
+        augment = bool(ds.get("augment", False))
+        mosaic_desc = f"mosaic_prob={ds.get('mosaic_prob')}"
+        if augment and self.close_mosaic > 0 and float(ds.get("mosaic_prob", 0.0)) > 0:
+            if self.close_mosaic_epoch is not None:
+                mosaic_desc += f", close_mosaic={self.close_mosaic}@E{self.close_mosaic_epoch}"
+            else:
+                mosaic_desc += f", close_mosaic={self.close_mosaic}(总轮数不足保持开启)"
+        clip_desc = f"({self.grad_clip:g})" if self.grad_clip > 0 else ""
         log.info(f"实验 {self.recorder.name} | 模型 {model_cfg['display_name']} ({model_cfg['arch']}"
                  f"-{model_cfg.get('params', {}).get('variant', '')}) | 设备 {self.device}")
         log.info(f"数据 train={len(self.train_set)} / val={len(self.val_set)} 图片 | "
@@ -147,9 +187,9 @@ class Trainer:
                  f"momentum={self.hp.get('momentum')} wd={self.hp.get('weight_decay')} | "
                  f"调度 {self.hp.get('lr_scheduler')} | epochs={self.num_epochs}")
         log.info(f"开关 | AMP={_on_off(self.use_amp)} | EMA={_on_off(self.use_ema)} | "
-                 f"数据增强={_on_off(bool(ds.get('augment', False)))} "
-                 f"(mosaic_prob={ds.get('mosaic_prob')}, fliplr={ds.get('fliplr')}) | "
-                 f"梯度裁剪={_on_off(self.grad_clip > 0)} | "
+                 f"数据增强={_on_off(augment)} "
+                 f"({mosaic_desc}, fliplr={ds.get('fliplr')}) | "
+                 f"梯度裁剪={_on_off(self.grad_clip > 0)}{clip_desc} | "
                  f"早停={_on_off(self.early_stopping)}"
                  + (f"(patience={self.patience})" if self.early_stopping else ""))
         if self.epoch_batches:
@@ -246,6 +286,7 @@ class Trainer:
         last: dict[str, Any] = {}
         try:
             for epoch in range(1, self.num_epochs + 1):
+                self._maybe_close_mosaic(epoch)
                 start = time.time()
                 lr = self.optimizer.param_groups[0]["lr"]
                 item_vals = self._train_epoch(epoch)
