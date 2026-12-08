@@ -60,6 +60,18 @@ save_visualizations = true
 vis_conf_thres = 0.25
 visualize_num = 20
 
+[analysis]
+auto_features = true             # 开关：训练完成后自动运行特征冗余分析 (analyze_features.py)
+auto_cost = true                 # 开关：训练完成后自动运行模块复杂度与耗时分析 (analyze_cost.py)
+checkpoint = "best"
+split = "val"
+max_images = 64
+batch_size = 1
+device = "cuda"
+runs = 3
+warmup = 3
+iterations = 10
+
 [quick.hyperparameters]
 num_epochs = 1
 
@@ -70,3 +82,10 @@ device = "cpu"
 [quick.test]
 splits = ["val"]
 visualize_num = 3
+
+[quick.analysis]
+device = "cpu"
+max_images = 4
+runs = 1
+warmup = 1
+iterations = 2

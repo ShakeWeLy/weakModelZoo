@@ -163,6 +163,31 @@ def analyze(args: argparse.Namespace) -> Path:
     return out_dir
 
 
+def analyze_run(
+    run_dir: Path,
+    *,
+    device: torch.device | str | None = None,
+    checkpoint: str = "best",
+    image_size: int | None = None,
+    batch_size: int = 1,
+    runs: int = 3,
+    warmup: int = 3,
+    iterations: int = 10,
+) -> Path:
+    """Convenience entry point used by ``train.py``."""
+    return analyze(argparse.Namespace(
+        run_dir=Path(run_dir),
+        checkpoint=checkpoint,
+        image_size=image_size,
+        batch_size=batch_size,
+        device=str(device) if device is not None else None,
+        runs=runs,
+        warmup=warmup,
+        iterations=iterations,
+        output_dir=None,
+    ))
+
+
 def main() -> None:
     analyze(parse_args())
 

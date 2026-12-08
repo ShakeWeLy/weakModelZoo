@@ -15,6 +15,7 @@ project2_2612/
 ├── eval.py                      # 独立评估脚本（训练后默认自动调用）
 ├── analyze_features.py          # 通用特征工具驱动的 YOLO11 特征分析
 ├── analyze_cost.py              # 模块参数量、FLOPs 估算和三轮延迟
+├── run_analysis.sh              # 一键串行运行特征分析与 CUDA 耗时分析（支持开关）
 ├── configs/
 │   ├── global.toml
 │   └── models/yolo11s.toml
@@ -42,11 +43,13 @@ python experiments/detection/project2_2612/train.py -m yolo11s --epochs 100
 bash experiments/detection/project2_2612/run_yolo11.sh
 ```
 
-脚本按 seed 顺序串行训练，默认在训练完成后自动评估 `test.splits`（`val` 与 `test`）并将指标写入 `<run>/predictions/<split>/metrics.json` 与 `summary.json`。可用 `--no-test` 或 `--set test.auto_eval=false` 跳过训练后自动评估，也可单独重跑评估：
+脚本按 seed 顺序串行训练，默认在训练完成后自动评估 `test.splits`（`val` 与 `test`）、特征冗余（`analysis.auto_features = true`）以及模块耗时与复杂度（`analysis.auto_cost = true`），并将指标写入 `<run>/predictions/`、`<run>/feature_analysis/`、`<run>/module_cost/` 与 `summary.json`。可用 `--no-test`、`--no-features`、`--no-cost` 或 `--no-analyze`（以及 `--set analysis.auto_features=false` 等）按需关闭。也可单独重跑评估或一键重跑全部分析：
 
 ```bash
 python experiments/detection/project2_2612/eval.py \
   experiments/detection/project2_2612/runs/YOLO11/<run-name> --split test
+bash experiments/detection/project2_2612/run_analysis.sh \
+  experiments/detection/project2_2612/runs/YOLO11/<run-name>
 ```
 
 也可传入参数覆盖轮数，例如 `bash experiments/detection/project2_2612/run_yolo11.sh --epochs 50`。
@@ -63,10 +66,10 @@ python experiments/detection/project2_2612/analyze_features.py \
   --checkpoint best --split val --max-images 64
 ```
 
-也可以训练结束后自动分析 best checkpoint：
+默认在训练后通过 `analysis.auto_features = true` 自动执行，也可用 `--no-features` / `--no-analyze` 关闭，或通过 `--analyze` 强制开启：
 
 ```bash
-python experiments/detection/project2_2612/train.py -m yolo11s --analyze
+python experiments/detection/project2_2612/train.py -m yolo11s --no-features
 ```
 
 分析脚本复用 `src.analysis` 的 hook、通道统计、Pearson/Cosine 相似度、linear CKA 和空间响应指标；数据集和模型由 project2_2612 负责加载。结果默认写入 `<run>/feature_analysis/<split>_<checkpoint>/`，包含 `summary.json`、逐通道/逐图片空间统计 CSV、每层相似度矩阵（`.npy`），以及前 8 张图片各层的 RMS 能量热图（叠加 GT 框）。可用 `--visualize-images` 调整热图图片数、`--output-dir` 指定输出位置，`--pool-size` 控制相关性分析的特征图池化尺寸和内存占用。

@@ -180,6 +180,7 @@ def plot_results_from_tensorboard(tb_dir: Path, save_path: Path) -> Path | None:
         ("loss/box", "train/box_loss"),
         ("loss/obj", "train/obj_loss"),
         ("loss/cls", "train/cls_loss"),
+        ("loss/dfl", "train/dfl_loss"),
         ("loss/val", "val/loss"),
         ("metrics/precision", "metrics/precision"),
         ("metrics/recall", "metrics/recall"),

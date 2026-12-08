@@ -41,7 +41,10 @@ def parse_args() -> argparse.Namespace:
                         help="任意覆盖，如 --set dataset.batch_size=8 --set model.params.variant=m")
     parser.add_argument("--no-test", action="store_true",
                         help="训练结束后跳过自动评估（默认按 test.auto_eval=true 自动评估）")
-    parser.add_argument("--analyze", action="store_true", help="训练结束后分析 best checkpoint 的特征冗余")
+    parser.add_argument("--analyze", action="store_true", help="强制开启训练后特征冗余分析（覆盖 analysis.auto_features=false）")
+    parser.add_argument("--no-features", action="store_true", help="训练结束后跳过特征冗余分析（默认按 analysis.auto_features=true）")
+    parser.add_argument("--no-cost", action="store_true", help="训练结束后跳过模块耗时与复杂度分析（默认按 analysis.auto_cost=true）")
+    parser.add_argument("--no-analyze", action="store_true", help="训练结束后同时跳过特征分析与模块耗时分析")
     return parser.parse_args()
 
 
@@ -68,6 +71,13 @@ def main() -> None:
         cfg["train"]["device"] = args.device
     if args.no_test:
         cfg.setdefault("test", {})["auto_eval"] = False
+    analysis_cfg = cfg.setdefault("analysis", {})
+    if args.analyze:
+        analysis_cfg["auto_features"] = True
+    if args.no_features or args.no_analyze:
+        analysis_cfg["auto_features"] = False
+    if args.no_cost or args.no_analyze:
+        analysis_cfg["auto_cost"] = False
 
     runs_root = model_output_dir(cfg)
     name, overwrite = resolve_run_name(args, cfg, runs_root)
@@ -92,10 +102,29 @@ def main() -> None:
 
         evaluate_run(recorder.run_dir, device=device)
 
-    if args.analyze:
-        from analyze_features import analyze_run
+    if analysis_cfg.get("auto_features", True):
+        from analyze_features import analyze_run as analyze_features_run
 
-        analyze_run(recorder.run_dir, device=device)
+        analyze_features_run(
+            recorder.run_dir,
+            device=analysis_cfg.get("device") or device,
+            checkpoint=str(analysis_cfg.get("checkpoint", "best")),
+            split=str(analysis_cfg.get("split", "val")),
+            max_images=int(analysis_cfg.get("max_images", 64)),
+        )
+
+    if analysis_cfg.get("auto_cost", True):
+        from analyze_cost import analyze_run as analyze_cost_run
+
+        analyze_cost_run(
+            recorder.run_dir,
+            device=analysis_cfg.get("device") or device,
+            checkpoint=str(analysis_cfg.get("checkpoint", "best")),
+            batch_size=int(analysis_cfg.get("batch_size", 1)),
+            runs=int(analysis_cfg.get("runs", 3)),
+            warmup=int(analysis_cfg.get("warmup", 3)),
+            iterations=int(analysis_cfg.get("iterations", 10)),
+        )
 
 
 if __name__ == "__main__":
