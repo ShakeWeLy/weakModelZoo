@@ -12,6 +12,7 @@ YOLO11 训练与验证固定使用 FP32：全局配置和各模型配置均设�
 project2_2612/
 ├── README.md
 ├── train.py
+├── eval.py                      # 独立评估脚本（训练后默认自动调用）
 ├── analyze_features.py          # 通用特征工具驱动的 YOLO11 特征分析
 ├── analyze_cost.py              # 模块参数量、FLOPs 估算和三轮延迟
 ├── configs/
@@ -32,16 +33,23 @@ project2_2612/
 
 ```bash
 python experiments/detection/project2_2612/train.py -m yolo11s --quick
-python experiments/detection/project2_2612/train.py -m yolo11s --epochs 300
+python experiments/detection/project2_2612/train.py -m yolo11s --epochs 100
 ```
 
-普通 YOLO11s 三 seed 训练（seed 42/43/44，每组最多 300 epochs，patience=20 早停，数据默认复用 `data/Det_Fly`）：
+普通 YOLO11s 三 seed 训练（seed 42/43/44，每组 100 epochs、关闭早停，数据默认复用 `data/Det_Fly`）：
 
 ```bash
 bash experiments/detection/project2_2612/run_yolo11.sh
 ```
 
-脚本按 seed 顺序串行训练。学习率按 300 epochs 的上限调度；验证集 mAP50-95 连续 20 epochs 未提升时提前停止。也可传入参数覆盖上限，例如 `bash experiments/detection/project2_2612/run_yolo11.sh --epochs 100`。
+脚本按 seed 顺序串行训练，默认在训练完成后自动评估 `test.splits`（`val` 与 `test`）并将指标写入 `<run>/predictions/<split>/metrics.json` 与 `summary.json`。可用 `--no-test` 或 `--set test.auto_eval=false` 跳过训练后自动评估，也可单独重跑评估：
+
+```bash
+python experiments/detection/project2_2612/eval.py \
+  experiments/detection/project2_2612/runs/YOLO11/<run-name> --split test
+```
+
+也可传入参数覆盖轮数，例如 `bash experiments/detection/project2_2612/run_yolo11.sh --epochs 50`。
 
 可用 `--set dataset.data_dir=/path/to/data` 覆盖数据目录，或用 `--set model.params.variant=n` 切换规模（n/s/m/l/x）。`--quick` 使用 CPU、1 epoch 和每 epoch 两个 batch，适合检查数据与训练链路。
 

@@ -39,6 +39,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--device", default=None, help="覆盖 train.device")
     parser.add_argument("--set", dest="overrides", action="append", default=[], metavar="KEY=VALUE",
                         help="任意覆盖，如 --set dataset.batch_size=8 --set model.params.variant=m")
+    parser.add_argument("--no-test", action="store_true",
+                        help="训练结束后跳过自动评估（默认按 test.auto_eval=true 自动评估）")
     parser.add_argument("--analyze", action="store_true", help="训练结束后分析 best checkpoint 的特征冗余")
     return parser.parse_args()
 
@@ -64,6 +66,8 @@ def main() -> None:
     cfg = build_config(args.model, quick=args.quick, epochs=args.epochs, overrides=args.overrides)
     if args.device:
         cfg["train"]["device"] = args.device
+    if args.no_test:
+        cfg.setdefault("test", {})["auto_eval"] = False
 
     runs_root = model_output_dir(cfg)
     name, overwrite = resolve_run_name(args, cfg, runs_root)
@@ -82,6 +86,11 @@ def main() -> None:
     # Propagate a nonzero exit status so multi-seed shell queues stop on Ctrl+C.
     if result.get("status") == "interrupted":
         raise SystemExit(130)
+
+    if cfg.get("test", {}).get("auto_eval", True):
+        from eval import evaluate_run
+
+        evaluate_run(recorder.run_dir, device=device)
 
     if args.analyze:
         from analyze_features import analyze_run
