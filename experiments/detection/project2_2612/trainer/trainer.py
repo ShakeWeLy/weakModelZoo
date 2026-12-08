@@ -10,7 +10,7 @@ import random
 import time
 from itertools import islice
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Mapping, Sequence
 
 import numpy as np
 import torch
@@ -277,19 +277,17 @@ class Trainer:
             n += 1
         return (sums / max(n, 1)).tolist()
 
-    def _log_epoch(self, m: Mapping[str, Any]) -> None:
-        loss_txt = " ".join(f"{name} {m[name]:.4f}" for name in self.loss_names)
-        if m.get("val_loss") is not None:
-            val_txt = (
-                f"val {m['val_loss']:.4f} | "
-                f"mAP50 {m['map50']:.4f} mAP50-95 {m['map']:.4f} P {m['precision']:.4f} R {m['recall']:.4f}"
-            )
-        else:
-            val_txt = "val skipped"
+    def _log_train_epoch(self, epoch: int, lr: float, item_vals: Sequence[float], seconds: float) -> None:
+        loss_txt = " ".join(f"{name} {val:.4f}" for name, val in zip(self.loss_names, item_vals))
         self.log.info(
-            f"[E{m['epoch']:03d}/{self.num_epochs}] "
-            f"loss {loss_txt} | {val_txt} | "
-            f"lr {m['lr']:.2e} | {m['seconds']:.1f}s"
+            f"[E{epoch:03d}/{self.num_epochs}] train | loss {loss_txt} | lr {lr:.2e} | {seconds:.1f}s"
+        )
+
+    def _log_val_epoch(self, m: Mapping[str, Any], val_seconds: float) -> None:
+        self.log.info(
+            f"  [val] loss {m['val_loss']:.4f} | "
+            f"mAP50 {m['map50']:.4f} mAP50-95 {m['map']:.4f} P {m['precision']:.4f} R {m['recall']:.4f} | "
+            f"{val_seconds:.1f}s"
         )
 
     def _write_epoch_scalars(self, m: Mapping[str, Any], per_class: Mapping[str, float]) -> None:
@@ -334,21 +332,28 @@ class Trainer:
                 start = time.time()
                 lr = self.optimizer.param_groups[0]["lr"]
                 item_vals = self._train_epoch(epoch)
+                train_seconds = round(time.time() - start, 2)
+                self._log_train_epoch(epoch, lr, item_vals, train_seconds)
+
                 do_val = self._should_eval(epoch)
-                val = (
-                    evaluate(
+                val_seconds = 0.0
+                if do_val:
+                    val_start = time.time()
+                    val = evaluate(
                         self.eval_model, self.val_loader, self.device, img_size=self.img_size, names=self.names,
                         criterion=self.criterion, conf_thres=self.conf_thres, iou_thres=self.iou_thres,
                         max_det=self.max_det, use_amp=self.use_amp,
                     )
-                    if do_val
-                    else {}
-                )
+                    val_seconds = round(time.time() - val_start, 2)
+                else:
+                    val = {}
+
                 completed = epoch
                 last = {
                     "epoch": epoch,
                     "lr": lr,
                     **dict(zip(self.loss_names, item_vals)),
+                    "train_seconds": train_seconds,
                     **(
                         {
                             "val_loss": val.get("val_loss", 0.0),
@@ -356,13 +361,15 @@ class Trainer:
                             "map": val["map"],
                             "precision": val["precision"],
                             "recall": val["recall"],
+                            "val_seconds": val_seconds,
                         }
                         if do_val
                         else {}
                     ),
                     "seconds": round(time.time() - start, 2),
                 }
-                self._log_epoch(last)
+                if do_val:
+                    self._log_val_epoch(last, val_seconds)
                 self._write_epoch_scalars(last, val.get("per_class_ap50", {}))
 
                 state = self._state(epoch, val)
