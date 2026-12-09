@@ -61,7 +61,7 @@ bash experiments/detection/project2_2612/run_analysis.sh \
 
 也可传入参数覆盖轮数，例如 `bash experiments/detection/project2_2612/run_yolo11.sh --epochs 50`。
 
-可用 `--set dataset.data_dir=/path/to/data` 覆盖数据目录，或用 `--set model.params.variant=n` 切换规模（n/s/m/l/x）。`--quick` 使用 CPU、1 epoch 和每 epoch 两个 batch，适合检查数据与训练链路；`--fast` 保留全量 `val`（1,500 张）与 GPU 训练，每轮从全量洗牌训练集随机抽取 20% batch（可通过 `--train-fraction` 或 `--limit-batches` 调整，如 `0.1` 或 `44`；warmup 步数会按全量 batch 数保底、EMA `tau` 按采样比例同步缩放以防止前期震荡崩坏），且默认生成带 `_fast` 标记的 run 目录避免与全量基线混淆。
+可用 `--set dataset.data_dir=/path/to/data` 覆盖数据目录，或用 `--set model.params.variant=n` 切换规模（n/s/m/l/x）。`--quick` 使用 CPU、1 epoch 和每 epoch 两个 batch，适合检查数据与训练链路；`--fast` 保留全量 `val`（1,500 张）与 GPU 训练，每轮从全量洗牌训练集随机抽取 20% batch（可通过 `--train-fraction` 或 `--limit-batches` 调整，如 `0.1` 或 `44`；warmup 步数会按全量 batch 数保底以防止前期震荡崩坏，同时保持 `ema_tau=2000` 避免中后期 EMA 过早饱和冻结），且默认生成带 `_fast` 标记的 run 目录避免与全量基线混淆。
 
 ## 特征冗余分析
 

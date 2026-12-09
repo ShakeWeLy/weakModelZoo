@@ -125,12 +125,9 @@ class Trainer:
             self.epoch_batches = 0
         self.nb = self.epoch_batches if self.epoch_batches else self.full_nb
 
-        raw_ema_tau = float(tr.get("ema_tau", 2000))
-        self.ema_tau = (
-            max(1.0, raw_ema_tau * (self.nb / max(self.full_nb, 1)))
-            if self.epoch_batches
-            else raw_ema_tau
-        )
+        # 保持 ema_tau 按总优化步数（默认 2000）计算：若随 batch 抽样缩小 tau 而 decay 仍为 0.9999，
+        # 会使 d 在 E40 左右提前饱和到 0.9999（每轮仅更新 0.88%），导致 EMA 权重冻结在中期水平。
+        self.ema_tau = float(tr.get("ema_tau", 2000))
         self.use_ema = bool(tr.get("ema", False))
         self.ema = ModelEMA(self.model, float(tr.get("ema_decay", 0.9999)), self.ema_tau) \
             if self.use_ema else None
@@ -205,7 +202,7 @@ class Trainer:
             else:
                 mosaic_desc += f", close_mosaic={self.close_mosaic}(总轮数不足保持开启)"
         clip_desc = f"({self.grad_clip:g})" if self.grad_clip > 0 else ""
-        ema_desc = f"(tau={self.ema_tau:.0f})" if (self.use_ema and self.epoch_batches) else ""
+        ema_desc = f"(tau={self.ema_tau:g})" if self.use_ema else ""
         if self.val_interval == 1:
             val_desc = "每轮"
         elif self.val_interval == 0:
