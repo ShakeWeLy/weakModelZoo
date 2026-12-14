@@ -1,17 +1,17 @@
-# YOLO11s 消融：Detect Head 的 cv3 分类分支改为原版 YOLO11 风格的 DWConv(3x3) + PWConv(1x1)。
+# YOLO11s official 对齐版（C2PSA n=1 + dw_cls），随机种子 43。
 
 [experiments]
-name = "{date}_001_YOLO11s_dwhead_V1"
-description = "{date} | YOLO11s (dw_cls) | Det_Fly | 100 epochs"
+name = "{date}_002_YOLO11s_official_seed43_V1"
+description = "{date} | YOLO11s (official: C2PSA n=1 + dw_cls) | seed=43 | Det_Fly | 100 epochs"
 
 [model]
 arch = "yolo11"
-display_name = "YOLO11_dwhead"
+display_name = "YOLO11_official"
 
 [model.params]
 variant = "s"
 reg_max = 16
-dw_cls = true
+official = true
 
 [hyperparameters]
 optimizer = "sgd"
@@ -26,4 +26,5 @@ warmup_bias_lr = 0.1
 warmup_momentum = 0.8
 
 [train]
+seed = 43
 amp = false

@@ -152,15 +152,21 @@ class PSABlock(nn.Module):
 
 class C2PSA(nn.Module):
     """C2PSA: C2PSA module."""
-    def __init__(self, c1: int, heads: int = 2, shortcut: bool = True) -> None:
+
+    def __init__(self, c1: int, heads: int = 2, shortcut: bool = True, n: int = 2) -> None:
         super().__init__()
+        if n < 1:
+            raise ValueError(f"C2PSA 块数 n 必须 >= 1，当前为 {n}")
+        self.n = n
         self.cv1 = Conv(c1, c1, 1, 1)
-        self.psa1 = PSABlock(c1//2, heads, shortcut)
-        self.psa2 = PSABlock(c1//2, heads, shortcut)
+        for i in range(1, n + 1):
+            setattr(self, f"psa{i}", PSABlock(c1 // 2, heads, shortcut))
         self.cv2 = Conv(c1, c1, 1, 1)
+
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         x1, x2 = self.cv1(x).chunk(2, 1)
-        x1 =  self.psa2(self.psa1(x1))
+        for i in range(1, self.n + 1):
+            x1 = getattr(self, f"psa{i}")(x1)
         x = torch.cat((x1, x2), 1)
         return self.cv2(x)
 

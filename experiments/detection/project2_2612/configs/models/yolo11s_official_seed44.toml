@@ -1,17 +1,17 @@
-# YOLO11s DWConv 分类头消融，随机种子 42。
+# YOLO11s official 对齐版（C2PSA n=1 + dw_cls），随机种子 44。
 
 [experiments]
-name = "{date}_001_YOLO11s_dwhead_seed42_V1"
-description = "{date} | YOLO11s (dw_cls) | seed=42 | Det_Fly | 100 epochs"
+name = "{date}_003_YOLO11s_official_seed44_V1"
+description = "{date} | YOLO11s (official: C2PSA n=1 + dw_cls) | seed=44 | Det_Fly | 100 epochs"
 
 [model]
 arch = "yolo11"
-display_name = "YOLO11_dwhead"
+display_name = "YOLO11_official"
 
 [model.params]
 variant = "s"
 reg_max = 16
-dw_cls = true
+official = true
 
 [hyperparameters]
 optimizer = "sgd"
@@ -26,5 +26,5 @@ warmup_bias_lr = 0.1
 warmup_momentum = 0.8
 
 [train]
-seed = 42
+seed = 44
 amp = false

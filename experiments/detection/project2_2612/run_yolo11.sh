@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# YOLO11s 三 seed 训练，默认执行当前消融配置 yolo11s_dwhead（可通过 MODEL_PREFIX=yolo11s 切回原基线）。
+# YOLO11s 三 seed 训练，默认执行 official 对齐版配置 yolo11s_official（可通过 MODEL_PREFIX=yolo11s 切回原基线）。
 #
 # 用法（仓库根目录）：
 #   bash experiments/detection/project2_2612/run_yolo11.sh
@@ -16,7 +16,7 @@ cd "$ROOT"
 
 PYTHON_BIN="${PYTHON_BIN:-python}"
 DATA_DIR="${DATA_DIR:-data/Det_Fly}"
-MODEL_PREFIX="${MODEL_PREFIX:-yolo11s_dwhead}"
+MODEL_PREFIX="${MODEL_PREFIX:-yolo11s_official}"
 EXTRA_ARGS=(--set "dataset.data_dir=$DATA_DIR")
 
 case "$(uname -s)" in

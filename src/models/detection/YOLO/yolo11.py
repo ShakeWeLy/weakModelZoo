@@ -18,7 +18,7 @@ from src.models.detection.YOLO.yolo11_common import C2PSA, C3k2
 class YOLO11Backbone(nn.Module):
     """YOLO11 特征提取器，返回 stride 8/16/32 三尺度特征。"""
 
-    def __init__(self, gw: float, gd: float, in_channels: int = 3) -> None:
+    def __init__(self, gw: float, gd: float, in_channels: int = 3, c2psa_n: int = 2) -> None:
         super().__init__()
         s = _Scaler(gw, gd)
         self.stem = Conv(in_channels, s.c(64), 3, 2)
@@ -29,7 +29,7 @@ class YOLO11Backbone(nn.Module):
             Conv(s.c(512), s.c(1024), 3, 2),
             C3k2(s.c(1024), s.c(1024), s.n(2), c3k=True),
             SPPF(s.c(1024), s.c(1024), 5),
-            C2PSA(s.c(1024)),
+            C2PSA(s.c(1024), n=c2psa_n),
         )
         self.out_channels = (s.c(256), s.c(512), s.c(1024))
 
@@ -83,6 +83,8 @@ class YOLO11(nn.Module):
         width_multiple: float | None = None,
         reg_max: int = 16,
         dw_cls: bool = False,
+        c2psa_n: int | None = None,
+        official: bool = False,
     ) -> None:
         super().__init__()
         if variant not in VARIANTS:
@@ -90,8 +92,12 @@ class YOLO11(nn.Module):
         gd, gw = VARIANTS[variant]
         gd = gd if depth_multiple is None else depth_multiple
         gw = gw if width_multiple is None else width_multiple
+        if official:
+            dw_cls = True
+            if c2psa_n is None:
+                c2psa_n = _Scaler(gw, gd).n(2)
         self.variant = variant
-        self.backbone = YOLO11Backbone(gw, gd, in_channels)
+        self.backbone = YOLO11Backbone(gw, gd, in_channels, c2psa_n=2 if c2psa_n is None else c2psa_n)
         self.neck = YOLO11Neck(*self.backbone.out_channels, gw, gd)
         self.detect = Detect(nc, self.neck.out_channels, DEFAULT_STRIDES, reg_max=reg_max, dw_cls=dw_cls)
 
