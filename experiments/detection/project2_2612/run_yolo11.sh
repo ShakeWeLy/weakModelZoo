@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# 普通 YOLO11s 三 seed 训练，默认复用 project2_2611 / YOLOv5 的 Det_Fly 数据集。
+# YOLO11s 三 seed 训练，默认执行当前消融配置 yolo11s_dwhead（可通过 MODEL_PREFIX=yolo11s 切回原基线）。
 #
 # 用法（仓库根目录）：
 #   bash experiments/detection/project2_2612/run_yolo11.sh
 #   bash experiments/detection/project2_2612/run_yolo11.sh --fast                  # 快速初筛（每轮随机 20% train batch + 全量 val）
 #   bash experiments/detection/project2_2612/run_yolo11.sh --fast --train-fraction 0.1 --epochs 150
-#   MODEL_PREFIX=yolo11s_dwhead bash experiments/detection/project2_2612/run_yolo11.sh --fast
+#   MODEL_PREFIX=yolo11s bash experiments/detection/project2_2612/run_yolo11.sh --fast
 #   PYTHON_BIN=/path/to/python DATA_DIR=/path/to/Det_Fly bash experiments/detection/project2_2612/run_yolo11.sh
 #   bash experiments/detection/project2_2612/run_yolo11.sh --epochs 100
 
@@ -16,7 +16,7 @@ cd "$ROOT"
 
 PYTHON_BIN="${PYTHON_BIN:-python}"
 DATA_DIR="${DATA_DIR:-data/Det_Fly}"
-MODEL_PREFIX="${MODEL_PREFIX:-yolo11s}"
+MODEL_PREFIX="${MODEL_PREFIX:-yolo11s_dwhead}"
 EXTRA_ARGS=(--set "dataset.data_dir=$DATA_DIR")
 
 case "$(uname -s)" in
@@ -42,4 +42,4 @@ for model in "${MODELS[@]}"; do
   echo
 done
 
-echo "YOLO11s 三 seed 训练队列完成。"
+echo "${MODEL_PREFIX} 三 seed 训练队列完成。"
