@@ -82,6 +82,7 @@ class YOLO11(nn.Module):
         depth_multiple: float | None = None,
         width_multiple: float | None = None,
         reg_max: int = 16,
+        dw_cls: bool = False,
     ) -> None:
         super().__init__()
         if variant not in VARIANTS:
@@ -92,7 +93,7 @@ class YOLO11(nn.Module):
         self.variant = variant
         self.backbone = YOLO11Backbone(gw, gd, in_channels)
         self.neck = YOLO11Neck(*self.backbone.out_channels, gw, gd)
-        self.detect = Detect(nc, self.neck.out_channels, DEFAULT_STRIDES, reg_max=reg_max)
+        self.detect = Detect(nc, self.neck.out_channels, DEFAULT_STRIDES, reg_max=reg_max, dw_cls=dw_cls)
 
     @property
     def nc(self) -> int:

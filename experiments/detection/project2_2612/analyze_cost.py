@@ -159,20 +159,32 @@ STATIC_SUBMODULE_SPECS_AFTER_C2PSA: tuple[tuple[str, str, str, str], ...] = (
     ("Detect/cv2.2.1 (Conv3x3)", "detect.cv2.2.1", "leaf", "detect.cv2.2"),
     ("Detect/cv2.2.2 (Conv1x1)", "detect.cv2.2.2", "leaf", "detect.cv2.2"),
     ("Detect/cv3 (Cls branch all scales)", "detect.cv3", "substage", "detect"),
-    ("Detect/cv3.0 (Cls P3 80x80)", "detect.cv3.0", "block", "detect.cv3"),
-    ("Detect/cv3.0.0 (Conv3x3)", "detect.cv3.0.0", "leaf", "detect.cv3.0"),
-    ("Detect/cv3.0.1 (Conv3x3)", "detect.cv3.0.1", "leaf", "detect.cv3.0"),
-    ("Detect/cv3.0.2 (Conv1x1)", "detect.cv3.0.2", "leaf", "detect.cv3.0"),
-    ("Detect/cv3.1 (Cls P4 40x40)", "detect.cv3.1", "block", "detect.cv3"),
-    ("Detect/cv3.1.0 (Conv3x3)", "detect.cv3.1.0", "leaf", "detect.cv3.1"),
-    ("Detect/cv3.1.1 (Conv3x3)", "detect.cv3.1.1", "leaf", "detect.cv3.1"),
-    ("Detect/cv3.1.2 (Conv1x1)", "detect.cv3.1.2", "leaf", "detect.cv3.1"),
-    ("Detect/cv3.2 (Cls P5 20x20)", "detect.cv3.2", "block", "detect.cv3"),
-    ("Detect/cv3.2.0 (Conv3x3)", "detect.cv3.2.0", "leaf", "detect.cv3.2"),
-    ("Detect/cv3.2.1 (Conv3x3)", "detect.cv3.2.1", "leaf", "detect.cv3.2"),
-    ("Detect/cv3.2.2 (Conv1x1)", "detect.cv3.2.2", "leaf", "detect.cv3.2"),
     ("Detect/dfl", "detect.dfl", "substage", "detect"),
 )
+
+
+def _detect_cv3_specs(modules: dict[str, nn.Module]) -> list[tuple[str, str, str, str]]:
+    """Build Detect/cv3 breakdown supporting both Conv3x3 and DWConv+PWConv heads."""
+    scale_labels = ("P3 80x80", "P4 40x40", "P5 20x20")
+    specs: list[tuple[str, str, str, str]] = []
+    for idx, scale in enumerate(scale_labels):
+        b_path = f"detect.cv3.{idx}"
+        if b_path not in modules:
+            continue
+        specs.append((f"Detect/cv3.{idx} (Cls {scale})", b_path, "block", "detect.cv3"))
+        for layer_idx in (0, 1):
+            l_path = f"{b_path}.{layer_idx}"
+            if f"{l_path}.0" in modules and f"{l_path}.1" in modules:
+                specs.extend([
+                    (f"Detect/cv3.{idx}.{layer_idx} (DW+PW)", l_path, "subblock", b_path),
+                    (f"Detect/cv3.{idx}.{layer_idx}.0 (DWConv3x3)", f"{l_path}.0", "leaf", l_path),
+                    (f"Detect/cv3.{idx}.{layer_idx}.1 (PWConv1x1)", f"{l_path}.1", "leaf", l_path),
+                ])
+            elif l_path in modules:
+                specs.append((f"Detect/cv3.{idx}.{layer_idx} (Conv3x3)", l_path, "leaf", b_path))
+        if f"{b_path}.2" in modules:
+            specs.append((f"Detect/cv3.{idx}.2 (Conv1x1)", f"{b_path}.2", "leaf", b_path))
+    return specs
 
 
 def _resolve_target_specs(model: nn.Module, detail: str) -> tuple[tuple[str, str, str, str], ...]:
@@ -186,6 +198,7 @@ def _resolve_target_specs(model: nn.Module, detail: str) -> tuple[tuple[str, str
     specs.extend(item for item in STATIC_SUBMODULE_SPECS_BEFORE_C2PSA if item[1] in modules)
     specs.extend(_c2psa_specs(modules))
     specs.extend(item for item in STATIC_SUBMODULE_SPECS_AFTER_C2PSA if item[1] in modules)
+    specs.extend(_detect_cv3_specs(modules))
     return tuple(specs)
 
 

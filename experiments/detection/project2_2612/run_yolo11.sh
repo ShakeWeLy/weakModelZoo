@@ -5,6 +5,7 @@
 #   bash experiments/detection/project2_2612/run_yolo11.sh
 #   bash experiments/detection/project2_2612/run_yolo11.sh --fast                  # 快速初筛（每轮随机 20% train batch + 全量 val）
 #   bash experiments/detection/project2_2612/run_yolo11.sh --fast --train-fraction 0.1 --epochs 150
+#   MODEL_PREFIX=yolo11s_dwhead bash experiments/detection/project2_2612/run_yolo11.sh --fast
 #   PYTHON_BIN=/path/to/python DATA_DIR=/path/to/Det_Fly bash experiments/detection/project2_2612/run_yolo11.sh
 #   bash experiments/detection/project2_2612/run_yolo11.sh --epochs 100
 
@@ -15,6 +16,7 @@ cd "$ROOT"
 
 PYTHON_BIN="${PYTHON_BIN:-python}"
 DATA_DIR="${DATA_DIR:-data/Det_Fly}"
+MODEL_PREFIX="${MODEL_PREFIX:-yolo11s}"
 EXTRA_ARGS=(--set "dataset.data_dir=$DATA_DIR")
 
 case "$(uname -s)" in
@@ -23,7 +25,7 @@ case "$(uname -s)" in
     ;;
 esac
 
-MODELS=(yolo11s_seed42 yolo11s_seed43 yolo11s_seed44)
+MODELS=("${MODEL_PREFIX}_seed42" "${MODEL_PREFIX}_seed43" "${MODEL_PREFIX}_seed44")
 
 for model in "${MODELS[@]}"; do
   echo "========================================"

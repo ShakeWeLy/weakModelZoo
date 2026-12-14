@@ -6,6 +6,8 @@ BN 参数与官方 YOLOv5 保持一致（eps=1e-3, momentum=0.03）。
 
 from __future__ import annotations
 
+import math
+
 import torch
 import torch.nn as nn
 
@@ -18,6 +20,11 @@ def Conv(c1: int, c2: int, k: int = 1, s: int = 1, p: int | None = None, g: int 
         c1, c2, k, s, p, groups=g, act=act,
         bn=nn.BatchNorm2d(c2, eps=1e-3, momentum=0.03),
     )
+
+
+def DWConv(c1: int, c2: int, k: int = 1, s: int = 1, p: int | None = None, act: bool = True) -> nn.Module:
+    """Depthwise 卷积块（对齐 Ultralytics）：groups=gcd(c1, c2)。"""
+    return Conv(c1, c2, k, s, p, g=math.gcd(c1, c2), act=act)
 
 
 class Bottleneck(nn.Module):

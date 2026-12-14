@@ -1,0 +1,29 @@
+# YOLO11s 消融：Detect Head 的 cv3 分类分支改为原版 YOLO11 风格的 DWConv(3x3) + PWConv(1x1)。
+
+[experiments]
+name = "{date}_001_YOLO11s_dwhead_V1"
+description = "{date} | YOLO11s (dw_cls) | Det_Fly | 100 epochs"
+
+[model]
+arch = "yolo11"
+display_name = "YOLO11_dwhead"
+
+[model.params]
+variant = "s"
+reg_max = 16
+dw_cls = true
+
+[hyperparameters]
+optimizer = "sgd"
+learning_rate = 0.01
+momentum = 0.937
+weight_decay = 0.0005
+num_epochs = 100
+lr_scheduler = "linear"
+lr_final_factor = 0.01
+warmup_epochs = 3.0
+warmup_bias_lr = 0.1
+warmup_momentum = 0.8
+
+[train]
+amp = false
