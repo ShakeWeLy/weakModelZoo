@@ -54,6 +54,17 @@ FEATURE_LAYERS = (
 )
 
 
+def _resolve_feature_layers(model: torch.nn.Module) -> tuple[str, ...]:
+    modules = {name: mod for name, mod in model.named_modules() if mod is not None}
+    layers = [name for name in FEATURE_LAYERS if name in modules]
+    if "neck.c3k2_n4" not in modules and "neck.c3k2_p4" in modules:
+        p3_idx = layers.index("neck.c3k2_p3") if "neck.c3k2_p3" in layers else len(layers)
+        layers.insert(p3_idx, "neck.c3k2_p4")
+    if "neck.p2_to_p3" in modules and "neck.p2_to_p3" not in layers:
+        layers.append("neck.p2_to_p3")
+    return tuple(layers)
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("run_dir", type=Path, help="训练 run 目录，需包含 config.yaml 与 checkpoints/")
@@ -193,14 +204,15 @@ def analyze(args: argparse.Namespace) -> Path:
     model.load_state_dict(state["model"])
     model.eval()
 
-    batches: dict[str, list[torch.Tensor]] = {name: [] for name in FEATURE_LAYERS}
+    feature_layers = _resolve_feature_layers(model)
+    batches: dict[str, list[torch.Tensor]] = {name: [] for name in feature_layers}
     raw_shapes: dict[str, tuple[int, ...]] = {}
-    spatial_rows: dict[str, list[dict[str, Any]]] = {name: [] for name in FEATURE_LAYERS}
+    spatial_rows: dict[str, list[dict[str, Any]]] = {name: [] for name in feature_layers}
     spatial_previews: dict[str, list[tuple[str, np.ndarray, np.ndarray, np.ndarray]]] = {
-        name: [] for name in FEATURE_LAYERS
+        name: [] for name in feature_layers
     }
     seen = 0
-    with ActivationCollector(model, FEATURE_LAYERS, to_cpu=True) as capture, torch.no_grad():
+    with ActivationCollector(model, feature_layers, to_cpu=True) as capture, torch.no_grad():
         for images, targets in loader:
             remaining = args.max_images - seen
             if remaining <= 0:
@@ -210,7 +222,7 @@ def analyze(args: argparse.Namespace) -> Path:
             model(images)
             batch_start = seen
             seen += images.shape[0]
-            for name in FEATURE_LAYERS:
+            for name in feature_layers:
                 activation = capture.outputs[name][-1]
                 raw_shapes.setdefault(name, tuple(activation.shape[1:]))
                 spatial = spatial_statistics(activation)

@@ -12,7 +12,9 @@ from src.models.detection.YOLO.yolov8 import (
     Detect,
     _Scaler,
 )
-from src.models.detection.YOLO.yolo11_common import C2PSA, C3k2
+from src.models.detection.YOLO.yolo11_common import C2PSA, C3k2, SPDConv
+
+HEAD_MODES = ("p345", "p34", "p3")
 
 
 class YOLO11Backbone(nn.Module):
@@ -25,9 +27,11 @@ class YOLO11Backbone(nn.Module):
         in_channels: int = 3,
         c2psa_n: int = 2,
         block_type: str = "std",
+        return_p2: bool = False,
     ) -> None:
         super().__init__()
         s = _Scaler(gw, gd)
+        self.return_p2 = return_p2
         self.stem = Conv(in_channels, s.c(64), 3, 2)
         self.stage2 = nn.Sequential(Conv(s.c(64), s.c(128), 3, 2), C3k2(s.c(128), s.c(128), s.n(2), block_type=block_type))
         self.stage3 = nn.Sequential(Conv(s.c(128), s.c(256), 3, 2), C3k2(s.c(256), s.c(256), s.n(2), block_type=block_type))
@@ -38,44 +42,84 @@ class YOLO11Backbone(nn.Module):
             SPPF(s.c(1024), s.c(1024), 5),
             C2PSA(s.c(1024), n=c2psa_n),
         )
+        self.p2_channels = s.c(128)
         self.out_channels = (s.c(256), s.c(512), s.c(1024))
 
-    def forward(self, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    def forward(self, x: torch.Tensor) -> tuple[torch.Tensor, ...]:
         x = self.stem(x)
-        x = self.stage2(x)
-        p3 = self.stage3(x)
+        p2 = self.stage2(x)
+        p3 = self.stage3(p2)
         p4 = self.stage4(p3)
         p5 = self.stage5(p4)
-        return p3, p4, p5
+        return (p2, p3, p4, p5) if self.return_p2 else (p3, p4, p5)
 
 
 class YOLO11Neck(nn.Module):
-    """PANet neck，融合 backbone 的 P3/P4/P5 特征。"""
+    """PANet / FPN neck，支持裁剪 P5/P4 检测支路与 P2→P3 SPD-Conv 融合。"""
 
-    def __init__(self, ch3: int, ch4: int, ch5: int, gw: float, gd: float, block_type: str = "std") -> None:
+    def __init__(
+        self,
+        ch3: int,
+        ch4: int,
+        ch5: int,
+        gw: float,
+        gd: float,
+        block_type: str = "std",
+        head_mode: str = "p345",
+        p2_ch: int | None = None,
+    ) -> None:
         super().__init__()
+        if head_mode not in HEAD_MODES:
+            raise ValueError(f"未知 head_mode: {head_mode}（可选 {', '.join(HEAD_MODES)}）")
+        self.head_mode = head_mode
         s = _Scaler(gw, gd)
         c3, c4, c5 = s.c(256), s.c(512), s.c(1024)
         self.up = nn.Upsample(scale_factor=2, mode="nearest")
         self.reduce5 = Conv(ch5, c4, 1, 1)
         self.c3k2_p4 = C3k2(c4 + ch4, c4, s.n(2), shortcut=False, block_type=block_type)
         self.reduce4 = Conv(c4, c3, 1, 1)
-        self.c3k2_p3 = C3k2(c3 + ch3, c3, s.n(2), shortcut=False, block_type=block_type)
-        self.down3 = Conv(c3, c3, 3, 2)
-        self.c3k2_n4 = C3k2(c3 + c3, c4, s.n(2), shortcut=False, block_type=block_type)
-        self.down4 = Conv(c4, c4, 3, 2)
-        self.c3k2_n5 = C3k2(c4 + c4, c5, s.n(2), shortcut=False, block_type=block_type)
-        self.out_channels = (c3, c4, c5)
+        if p2_ch is not None:
+            self.p2_to_p3: SPDConv | None = SPDConv(p2_ch, p2_ch, k=3)
+            p3_in = c3 + ch3 + p2_ch
+        else:
+            self.p2_to_p3 = None
+            p3_in = c3 + ch3
+        self.c3k2_p3 = C3k2(p3_in, c3, s.n(2), shortcut=False, block_type=block_type)
 
-    def forward(
-        self, p3: torch.Tensor, p4: torch.Tensor, p5: torch.Tensor
-    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        if head_mode in ("p34", "p345"):
+            self.down3 = Conv(c3, c3, 3, 2)
+            self.c3k2_n4 = C3k2(c3 + c3, c4, s.n(2), shortcut=False, block_type=block_type)
+        if head_mode == "p345":
+            self.down4 = Conv(c4, c4, 3, 2)
+            self.c3k2_n5 = C3k2(c4 + c4, c5, s.n(2), shortcut=False, block_type=block_type)
+
+        if head_mode == "p3":
+            self.out_channels: tuple[int, ...] = (c3,)
+        elif head_mode == "p34":
+            self.out_channels = (c3, c4)
+        else:
+            self.out_channels = (c3, c4, c5)
+
+    def forward(self, *feats: torch.Tensor) -> tuple[torch.Tensor, ...]:
+        if len(feats) == 4:
+            p2, p3, p4, p5 = feats
+        else:
+            p3, p4, p5 = feats
+            p2 = None
         x5 = self.reduce5(p5)
         x4 = self.c3k2_p4(torch.cat((self.up(x5), p4), 1))
-        x3 = self.c3k2_p3(torch.cat((self.up(self.reduce4(x4)), p3), 1))
+        x4_up = self.up(self.reduce4(x4))
+        p3_parts = [x4_up, p3]
+        if self.p2_to_p3 is not None and p2 is not None:
+            p3_parts.append(self.p2_to_p3(p2))
+        x3 = self.c3k2_p3(torch.cat(p3_parts, 1))
+        if self.head_mode == "p3":
+            return (x3,)
         n4 = self.c3k2_n4(torch.cat((self.down3(x3), self.reduce4(x4)), 1))
+        if self.head_mode == "p34":
+            return (x3, n4)
         n5 = self.c3k2_n5(torch.cat((self.down4(n4), x5), 1))
-        return x3, n4, n5
+        return (x3, n4, n5)
 
 
 class YOLO11(nn.Module):
@@ -93,10 +137,14 @@ class YOLO11(nn.Module):
         c2psa_n: int | None = None,
         official: bool = False,
         block_type: str = "std",
+        head_mode: str = "p345",
+        p2_to_p3: bool = False,
     ) -> None:
         super().__init__()
         if variant not in VARIANTS:
             raise ValueError(f"未知 variant: {variant}（可选 {', '.join(VARIANTS)}）")
+        if head_mode not in HEAD_MODES:
+            raise ValueError(f"未知 head_mode: {head_mode}（可选 {', '.join(HEAD_MODES)}）")
         gd, gw = VARIANTS[variant]
         gd = gd if depth_multiple is None else depth_multiple
         gw = gw if width_multiple is None else width_multiple
@@ -106,11 +154,26 @@ class YOLO11(nn.Module):
                 c2psa_n = _Scaler(gw, gd).n(2)
         self.variant = variant
         self.block_type = block_type
+        self.head_mode = head_mode
+        self.p2_to_p3 = p2_to_p3
         self.backbone = YOLO11Backbone(
-            gw, gd, in_channels, c2psa_n=2 if c2psa_n is None else c2psa_n, block_type=block_type
+            gw,
+            gd,
+            in_channels,
+            c2psa_n=2 if c2psa_n is None else c2psa_n,
+            block_type=block_type,
+            return_p2=p2_to_p3,
         )
-        self.neck = YOLO11Neck(*self.backbone.out_channels, gw, gd, block_type=block_type)
-        self.detect = Detect(nc, self.neck.out_channels, DEFAULT_STRIDES, reg_max=reg_max, dw_cls=dw_cls)
+        self.neck = YOLO11Neck(
+            *self.backbone.out_channels,
+            gw,
+            gd,
+            block_type=block_type,
+            head_mode=head_mode,
+            p2_ch=self.backbone.p2_channels if p2_to_p3 else None,
+        )
+        strides = DEFAULT_STRIDES[: len(self.neck.out_channels)]
+        self.detect = Detect(nc, self.neck.out_channels, strides, reg_max=reg_max, dw_cls=dw_cls)
 
     @property
     def nc(self) -> int:

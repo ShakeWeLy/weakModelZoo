@@ -57,7 +57,7 @@ class YOLOv8Loss(nn.Module):
             num_classes=self.nc,
             alpha=float(hyp.get("tal_alpha", 0.5)),
             beta=float(hyp.get("tal_beta", 6.0)),
-            stride_val=float(self.stride[1]) if len(self.stride) > 1 else float(self.stride[0]),
+            stride_val=float(self.stride[1]) if len(self.stride) > 1 else 2.0 * float(self.stride[0]),
         )
         self.dfl_loss = DFLoss(self.reg_max) if self.reg_max > 1 else None
         self.register_buffer("proj", torch.arange(self.reg_max, dtype=torch.float32))

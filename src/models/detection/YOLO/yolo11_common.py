@@ -169,6 +169,26 @@ class RepBottleneck(nn.Module):
         return x + out if self.add else out
 
 
+class SPDConv(nn.Module):
+    """Space-to-Depth 无损空间重排下采样 + 步长 1 卷积，将 2H×2W 浅层细节注入 H×W。"""
+
+    def __init__(self, c1: int, c2: int, k: int = 3) -> None:
+        super().__init__()
+        self.conv = Conv(4 * c1, c2, k, 1)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        s2d = torch.cat(
+            (
+                x[..., 0::2, 0::2],
+                x[..., 1::2, 0::2],
+                x[..., 0::2, 1::2],
+                x[..., 1::2, 1::2],
+            ),
+            dim=1,
+        )
+        return self.conv(s2d)
+
+
 def _build_c3k2_block(c1: int, c2: int, shortcut: bool = True, block_type: str = "std") -> nn.Module:
     if block_type == "std":
         return Bottleneck(c1, c2, shortcut, e=1.0)
