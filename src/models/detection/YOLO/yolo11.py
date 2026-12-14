@@ -11,6 +11,7 @@ from src.models.detection.YOLO.yolov8 import (
     VARIANTS,
     Detect,
     _Scaler,
+    make_divisible,
 )
 from src.models.detection.YOLO.yolo11_common import C2PSA, C3k2, SPDConv
 
@@ -28,22 +29,27 @@ class YOLO11Backbone(nn.Module):
         c2psa_n: int = 2,
         block_type: str = "std",
         return_p2: bool = False,
+        stage5_scale: float = 1.0,
+        stage5_c3k: bool = True,
     ) -> None:
         super().__init__()
+        if stage5_scale <= 0:
+            raise ValueError(f"stage5_scale 必须为正数，收到 {stage5_scale}")
         s = _Scaler(gw, gd)
         self.return_p2 = return_p2
+        c5 = s.c(1024) if stage5_scale == 1.0 else make_divisible(s.c(1024) * stage5_scale, 8)
         self.stem = Conv(in_channels, s.c(64), 3, 2)
         self.stage2 = nn.Sequential(Conv(s.c(64), s.c(128), 3, 2), C3k2(s.c(128), s.c(128), s.n(2), block_type=block_type))
         self.stage3 = nn.Sequential(Conv(s.c(128), s.c(256), 3, 2), C3k2(s.c(256), s.c(256), s.n(2), block_type=block_type))
         self.stage4 = nn.Sequential(Conv(s.c(256), s.c(512), 3, 2), C3k2(s.c(512), s.c(512), s.n(2), block_type=block_type))
         self.stage5 = nn.Sequential(
-            Conv(s.c(512), s.c(1024), 3, 2),
-            C3k2(s.c(1024), s.c(1024), s.n(2), c3k=True, block_type=block_type),
-            SPPF(s.c(1024), s.c(1024), 5),
-            C2PSA(s.c(1024), n=c2psa_n),
+            Conv(s.c(512), c5, 3, 2),
+            C3k2(c5, c5, s.n(2), c3k=stage5_c3k, block_type=block_type),
+            SPPF(c5, c5, 5),
+            C2PSA(c5, n=c2psa_n),
         )
         self.p2_channels = s.c(128)
-        self.out_channels = (s.c(256), s.c(512), s.c(1024))
+        self.out_channels = (s.c(256), s.c(512), c5)
 
     def forward(self, x: torch.Tensor) -> tuple[torch.Tensor, ...]:
         x = self.stem(x)
@@ -139,6 +145,8 @@ class YOLO11(nn.Module):
         block_type: str = "std",
         head_mode: str = "p345",
         p2_to_p3: bool = False,
+        stage5_scale: float = 1.0,
+        stage5_c3k: bool = True,
     ) -> None:
         super().__init__()
         if variant not in VARIANTS:
@@ -156,6 +164,8 @@ class YOLO11(nn.Module):
         self.block_type = block_type
         self.head_mode = head_mode
         self.p2_to_p3 = p2_to_p3
+        self.stage5_scale = stage5_scale
+        self.stage5_c3k = stage5_c3k
         self.backbone = YOLO11Backbone(
             gw,
             gd,
@@ -163,6 +173,8 @@ class YOLO11(nn.Module):
             c2psa_n=2 if c2psa_n is None else c2psa_n,
             block_type=block_type,
             return_p2=p2_to_p3,
+            stage5_scale=stage5_scale,
+            stage5_c3k=stage5_c3k,
         )
         self.neck = YOLO11Neck(
             *self.backbone.out_channels,

@@ -197,7 +197,11 @@ def _resolve_target_specs(model: nn.Module, detail: str) -> tuple[tuple[str, str
     if detail == "coarse":
         return COARSE_COST_MODULES
     specs: list[tuple[str, str, str, str]] = list(COARSE_COST_MODULES)
-    specs.extend(item for item in STATIC_SUBMODULE_SPECS_BEFORE_C2PSA if item[1] in modules)
+    for label, mod_name, kind, parent in STATIC_SUBMODULE_SPECS_BEFORE_C2PSA:
+        if mod_name in modules:
+            if mod_name == "backbone.stage5.1.m.0":
+                label = f"Backbone/stage5/c3k2.m.0 ({type(modules[mod_name]).__name__})"
+            specs.append((label, mod_name, kind, parent))
     specs.extend(_c2psa_specs(modules))
     specs.extend(item for item in STATIC_SUBMODULE_SPECS_AFTER_C2PSA if item[1] in modules)
     specs.extend(_detect_cv3_specs(modules))
