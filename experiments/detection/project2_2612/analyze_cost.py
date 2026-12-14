@@ -312,6 +312,11 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help="关闭额外的 CUDA Graph 纯 GPU 核耗时测量",
     )
+    parser.add_argument(
+        "--no-fuse",
+        action="store_true",
+        help="关闭 RepConv 部署期重参数化融合（默认分析融合后推理耗时）",
+    )
     parser.add_argument("--output-dir", type=Path, default=None)
     return parser.parse_args()
 
@@ -377,6 +382,13 @@ def analyze(args: argparse.Namespace) -> Path:
     model = build_model(cfg, int(state.get("nc", cfg.get("dataset", {}).get("nc", 80))))
     used_legacy_c2psa = _maybe_adapt_legacy_c2psa(model, state["model"])
     model.load_state_dict(state["model"])
+    from src.models.detection.YOLO.yolo11_common import RepConv, fuse_repconv
+
+    has_repconv = any(isinstance(m, RepConv) for m in model.modules())
+    repconv_fused = False
+    if has_repconv and not bool(getattr(args, "no_fuse", False)):
+        fuse_repconv(model)
+        repconv_fused = True
     model.to(device).eval()
 
     detail = getattr(args, "detail", "full")
@@ -563,6 +575,7 @@ def analyze(args: argparse.Namespace) -> Path:
         "checkpoint": str(checkpoint_path),
         "model": cfg.get("model", {}).get("display_name"),
         "c2psa_variant": "legacy" if used_legacy_c2psa else "current",
+        "repconv_fused": repconv_fused,
         "detail": detail,
         "device": str(device),
         "gpu_name": torch.cuda.get_device_name(device) if device.type == "cuda" else None,
@@ -601,6 +614,7 @@ def analyze_run(
     iterations: int = 10,
     detail: str = "full",
     no_cuda_graph: bool = False,
+    no_fuse: bool = False,
 ) -> Path:
     """Convenience entry point used by ``train.py``."""
     return analyze(argparse.Namespace(
@@ -614,6 +628,7 @@ def analyze_run(
         iterations=iterations,
         detail=detail,
         no_cuda_graph=no_cuda_graph,
+        no_fuse=no_fuse,
         output_dir=None,
     ))
 

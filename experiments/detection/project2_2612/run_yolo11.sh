@@ -1,11 +1,16 @@
 #!/usr/bin/env bash
-# YOLO11s 三 seed 训练，默认执行 official 对齐版配置 yolo11s_official（可通过 MODEL_PREFIX=yolo11s 切回原基线）。
+# YOLO11s 消融三 seed 训练队列，默认依次执行 PConv 与 RepConv 两组消融：
+#   yolo11s_official_pconv   (seed42/43/44)
+#   yolo11s_official_repconv (seed42/43/44)
+# 可通过 MODEL_PREFIX=<prefix> 只跑单组，或 MODEL_PREFIXES="..." 自定义多组。
 #
 # 用法（仓库根目录）：
 #   bash experiments/detection/project2_2612/run_yolo11.sh
 #   bash experiments/detection/project2_2612/run_yolo11.sh --fast                  # 快速初筛（每轮随机 20% train batch + 全量 val）
 #   bash experiments/detection/project2_2612/run_yolo11.sh --fast --train-fraction 0.1 --epochs 150
-#   MODEL_PREFIX=yolo11s bash experiments/detection/project2_2612/run_yolo11.sh --fast
+#   MODEL_PREFIX=yolo11s_official_pconv bash experiments/detection/project2_2612/run_yolo11.sh --fast
+#   MODEL_PREFIX=yolo11s_official_repconv bash experiments/detection/project2_2612/run_yolo11.sh --fast
+#   MODEL_PREFIX=yolo11s_official bash experiments/detection/project2_2612/run_yolo11.sh
 #   PYTHON_BIN=/path/to/python DATA_DIR=/path/to/Det_Fly bash experiments/detection/project2_2612/run_yolo11.sh
 #   bash experiments/detection/project2_2612/run_yolo11.sh --epochs 100
 
@@ -16,7 +21,6 @@ cd "$ROOT"
 
 PYTHON_BIN="${PYTHON_BIN:-python}"
 DATA_DIR="${DATA_DIR:-data/Det_Fly}"
-MODEL_PREFIX="${MODEL_PREFIX:-yolo11s_official}"
 EXTRA_ARGS=(--set "dataset.data_dir=$DATA_DIR")
 
 case "$(uname -s)" in
@@ -25,7 +29,16 @@ case "$(uname -s)" in
     ;;
 esac
 
-MODELS=("${MODEL_PREFIX}_seed42" "${MODEL_PREFIX}_seed43" "${MODEL_PREFIX}_seed44")
+if [[ -n "${MODEL_PREFIX:-}" ]]; then
+  PREFIX_LIST=("$MODEL_PREFIX")
+else
+  read -r -a PREFIX_LIST <<< "${MODEL_PREFIXES:-yolo11s_official_pconv yolo11s_official_repconv}"
+fi
+
+MODELS=()
+for prefix in "${PREFIX_LIST[@]}"; do
+  MODELS+=("${prefix}_seed42" "${prefix}_seed43" "${prefix}_seed44")
+done
 
 for model in "${MODELS[@]}"; do
   echo "========================================"
@@ -42,4 +55,4 @@ for model in "${MODELS[@]}"; do
   echo
 done
 
-echo "${MODEL_PREFIX} 三 seed 训练队列完成。"
+echo "${PREFIX_LIST[*]} 三 seed 训练队列完成。"

@@ -18,16 +18,23 @@ from src.models.detection.YOLO.yolo11_common import C2PSA, C3k2
 class YOLO11Backbone(nn.Module):
     """YOLO11 特征提取器，返回 stride 8/16/32 三尺度特征。"""
 
-    def __init__(self, gw: float, gd: float, in_channels: int = 3, c2psa_n: int = 2) -> None:
+    def __init__(
+        self,
+        gw: float,
+        gd: float,
+        in_channels: int = 3,
+        c2psa_n: int = 2,
+        block_type: str = "std",
+    ) -> None:
         super().__init__()
         s = _Scaler(gw, gd)
         self.stem = Conv(in_channels, s.c(64), 3, 2)
-        self.stage2 = nn.Sequential(Conv(s.c(64), s.c(128), 3, 2), C3k2(s.c(128), s.c(128), s.n(2)))
-        self.stage3 = nn.Sequential(Conv(s.c(128), s.c(256), 3, 2), C3k2(s.c(256), s.c(256), s.n(2)))
-        self.stage4 = nn.Sequential(Conv(s.c(256), s.c(512), 3, 2), C3k2(s.c(512), s.c(512), s.n(2)))
+        self.stage2 = nn.Sequential(Conv(s.c(64), s.c(128), 3, 2), C3k2(s.c(128), s.c(128), s.n(2), block_type=block_type))
+        self.stage3 = nn.Sequential(Conv(s.c(128), s.c(256), 3, 2), C3k2(s.c(256), s.c(256), s.n(2), block_type=block_type))
+        self.stage4 = nn.Sequential(Conv(s.c(256), s.c(512), 3, 2), C3k2(s.c(512), s.c(512), s.n(2), block_type=block_type))
         self.stage5 = nn.Sequential(
             Conv(s.c(512), s.c(1024), 3, 2),
-            C3k2(s.c(1024), s.c(1024), s.n(2), c3k=True),
+            C3k2(s.c(1024), s.c(1024), s.n(2), c3k=True, block_type=block_type),
             SPPF(s.c(1024), s.c(1024), 5),
             C2PSA(s.c(1024), n=c2psa_n),
         )
@@ -45,19 +52,19 @@ class YOLO11Backbone(nn.Module):
 class YOLO11Neck(nn.Module):
     """PANet neck，融合 backbone 的 P3/P4/P5 特征。"""
 
-    def __init__(self, ch3: int, ch4: int, ch5: int, gw: float, gd: float) -> None:
+    def __init__(self, ch3: int, ch4: int, ch5: int, gw: float, gd: float, block_type: str = "std") -> None:
         super().__init__()
         s = _Scaler(gw, gd)
         c3, c4, c5 = s.c(256), s.c(512), s.c(1024)
         self.up = nn.Upsample(scale_factor=2, mode="nearest")
         self.reduce5 = Conv(ch5, c4, 1, 1)
-        self.c3k2_p4 = C3k2(c4 + ch4, c4, s.n(2), shortcut=False)
+        self.c3k2_p4 = C3k2(c4 + ch4, c4, s.n(2), shortcut=False, block_type=block_type)
         self.reduce4 = Conv(c4, c3, 1, 1)
-        self.c3k2_p3 = C3k2(c3 + ch3, c3, s.n(2), shortcut=False)
+        self.c3k2_p3 = C3k2(c3 + ch3, c3, s.n(2), shortcut=False, block_type=block_type)
         self.down3 = Conv(c3, c3, 3, 2)
-        self.c3k2_n4 = C3k2(c3 + c3, c4, s.n(2), shortcut=False)
+        self.c3k2_n4 = C3k2(c3 + c3, c4, s.n(2), shortcut=False, block_type=block_type)
         self.down4 = Conv(c4, c4, 3, 2)
-        self.c3k2_n5 = C3k2(c4 + c4, c5, s.n(2), shortcut=False)
+        self.c3k2_n5 = C3k2(c4 + c4, c5, s.n(2), shortcut=False, block_type=block_type)
         self.out_channels = (c3, c4, c5)
 
     def forward(
@@ -85,6 +92,7 @@ class YOLO11(nn.Module):
         dw_cls: bool = False,
         c2psa_n: int | None = None,
         official: bool = False,
+        block_type: str = "std",
     ) -> None:
         super().__init__()
         if variant not in VARIANTS:
@@ -97,8 +105,11 @@ class YOLO11(nn.Module):
             if c2psa_n is None:
                 c2psa_n = _Scaler(gw, gd).n(2)
         self.variant = variant
-        self.backbone = YOLO11Backbone(gw, gd, in_channels, c2psa_n=2 if c2psa_n is None else c2psa_n)
-        self.neck = YOLO11Neck(*self.backbone.out_channels, gw, gd)
+        self.block_type = block_type
+        self.backbone = YOLO11Backbone(
+            gw, gd, in_channels, c2psa_n=2 if c2psa_n is None else c2psa_n, block_type=block_type
+        )
+        self.neck = YOLO11Neck(*self.backbone.out_channels, gw, gd, block_type=block_type)
         self.detect = Detect(nc, self.neck.out_channels, DEFAULT_STRIDES, reg_max=reg_max, dw_cls=dw_cls)
 
     @property

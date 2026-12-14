@@ -8,6 +8,176 @@ import torch.nn.functional as F
 
 from src.models.detection.YOLO.common import Conv
 from src.models.detection.YOLO.yolov8_common import Bottleneck
+from src.module.conv.PConv.PConv import PConv
+
+BLOCK_TYPES = ("std", "pconv", "repconv")
+
+
+def _conv_bn(c1: int, c2: int, k: int, s: int, p: int, g: int = 1) -> nn.Sequential:
+    block = nn.Sequential()
+    block.add_module("conv", nn.Conv2d(c1, c2, k, s, p, groups=g, bias=False))
+    block.add_module("bn", nn.BatchNorm2d(c2, eps=1e-3, momentum=0.03))
+    return block
+
+
+class RepConv(nn.Module):
+    """结构重参数化卷积：训练期为 3x3+1x1+Identity 多分支，部署期可融合为单个 Conv2d。"""
+
+    def __init__(
+        self,
+        c1: int,
+        c2: int,
+        k: int = 3,
+        s: int = 1,
+        p: int | None = None,
+        g: int = 1,
+        act: bool = True,
+        deploy: bool = False,
+    ) -> None:
+        super().__init__()
+        if k % 2 == 0:
+            raise ValueError(f"RepConv 仅支持奇数卷积核，收到 k={k}")
+        pad = k // 2 if p is None else p
+        if pad < k // 2:
+            raise ValueError(f"RepConv padding 过小: k={k}, p={pad}")
+        self.c1 = c1
+        self.c2 = c2
+        self.k = k
+        self.s = s
+        self.p = pad
+        self.g = g
+        self.deploy = deploy
+        self.act = nn.SiLU() if act else nn.Identity()
+
+        if deploy:
+            self.rbr_reparam = nn.Conv2d(c1, c2, k, s, pad, groups=g, bias=True)
+        else:
+            self.rbr_identity = nn.BatchNorm2d(c1, eps=1e-3, momentum=0.03) if c2 == c1 and s == 1 else None
+            self.rbr_dense = _conv_bn(c1, c2, k, s, pad, g=g)
+            self.rbr_1x1 = _conv_bn(c1, c2, 1, s, pad - k // 2, g=g)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        if hasattr(self, "rbr_reparam"):
+            return self.act(self.rbr_reparam(x))
+        out = self.rbr_dense(x) + self.rbr_1x1(x)
+        if self.rbr_identity is not None:
+            out = out + self.rbr_identity(x)
+        return self.act(out)
+
+    def _pad_1x1_to_kxk(self, kernel1x1: torch.Tensor | int) -> torch.Tensor | int:
+        if isinstance(kernel1x1, int) or self.k == 1:
+            return kernel1x1
+        pad = self.k // 2
+        return F.pad(kernel1x1, [pad, pad, pad, pad])
+
+    def _fuse_bn_tensor(self, branch: nn.Module | None) -> tuple[torch.Tensor | int, torch.Tensor | int]:
+        if branch is None:
+            return 0, 0
+        if isinstance(branch, nn.Sequential):
+            kernel = branch.conv.weight
+            bn = branch.bn
+        else:
+            assert isinstance(branch, nn.BatchNorm2d)
+            input_dim = self.c1 // self.g
+            kernel = torch.zeros(
+                (self.c1, input_dim, self.k, self.k),
+                dtype=branch.weight.dtype,
+                device=branch.weight.device,
+            )
+            for i in range(self.c1):
+                kernel[i, i % input_dim, self.k // 2, self.k // 2] = 1
+            bn = branch
+        std = (bn.running_var + bn.eps).sqrt()
+        scale = (bn.weight / std).reshape(-1, 1, 1, 1)
+        return kernel * scale, bn.bias - bn.running_mean * bn.weight / std
+
+    def get_equivalent_kernel_bias(self) -> tuple[torch.Tensor, torch.Tensor]:
+        kernel3x3, bias3x3 = self._fuse_bn_tensor(self.rbr_dense)
+        kernel1x1, bias1x1 = self._fuse_bn_tensor(self.rbr_1x1)
+        kernel_id, bias_id = self._fuse_bn_tensor(self.rbr_identity)
+        return (
+            kernel3x3 + self._pad_1x1_to_kxk(kernel1x1) + kernel_id,
+            bias3x3 + bias1x1 + bias_id,
+        )
+
+    def switch_to_deploy(self) -> None:
+        """将训练期多分支融合为单个部署卷积。"""
+        if hasattr(self, "rbr_reparam"):
+            return
+        kernel, bias = self.get_equivalent_kernel_bias()
+        reparam = nn.Conv2d(
+            in_channels=self.c1,
+            out_channels=self.c2,
+            kernel_size=self.k,
+            stride=self.s,
+            padding=self.p,
+            groups=self.g,
+            bias=True,
+        )
+        with torch.no_grad():
+            reparam.weight.copy_(kernel)
+            reparam.bias.copy_(bias)
+        self.rbr_reparam = reparam
+        for attr in ("rbr_dense", "rbr_1x1", "rbr_identity"):
+            if hasattr(self, attr):
+                delattr(self, attr)
+        self.deploy = True
+
+
+def fuse_repconv(module: nn.Module) -> nn.Module:
+    """递归将模型中的 RepConv 融合为部署态单分支卷积。"""
+    for child in module.modules():
+        if isinstance(child, RepConv):
+            child.switch_to_deploy()
+    return module
+
+
+class FasterNetBlock(nn.Module):
+    """FasterNet 块：PConv 空间混合 + 1x1 倒残差 MLP，面向 GPU 高吞吐推理。"""
+
+    def __init__(
+        self,
+        c1: int,
+        c2: int,
+        shortcut: bool = True,
+        n_div: int = 4,
+        mlp_ratio: float = 2.0,
+    ) -> None:
+        super().__init__()
+        eff_div = n_div if c1 % n_div == 0 else (2 if c1 % 2 == 0 else 1)
+        hidden = max(1, int(c1 * mlp_ratio))
+        self.pconv = PConv(c1, kernel_size=3, n_div=eff_div, stride=1, act=False, bn=False)
+        self.pwconv1 = Conv(c1, hidden, 1, 1)
+        self.pwconv2 = Conv(hidden, c2, 1, 1, act=False)
+        self.add = shortcut and c1 == c2
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        out = self.pwconv2(self.pwconv1(self.pconv(x)))
+        return x + out if self.add else out
+
+
+class RepBottleneck(nn.Module):
+    """面向推理加速的重参数化残差块：单 RepConv(3x3) + 可选残差连接。"""
+
+    def __init__(self, c1: int, c2: int, shortcut: bool = True) -> None:
+        super().__init__()
+        self.cv1 = RepConv(c1, c2, 3, 1, act=True)
+        self.add = shortcut and c1 == c2
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        out = self.cv1(x)
+        return x + out if self.add else out
+
+
+def _build_c3k2_block(c1: int, c2: int, shortcut: bool = True, block_type: str = "std") -> nn.Module:
+    if block_type == "std":
+        return Bottleneck(c1, c2, shortcut, e=1.0)
+    if block_type == "pconv":
+        return FasterNetBlock(c1, c2, shortcut)
+    if block_type == "repconv":
+        return RepBottleneck(c1, c2, shortcut)
+    raise ValueError(f"未知 block_type: {block_type}（可选 {', '.join(BLOCK_TYPES)}）")
+
 
 class C3K(nn.Module):
     """C3k: C3 module with n Bottleneck blocks."""
@@ -18,6 +188,7 @@ class C3K(nn.Module):
         n: int = 1,
         shortcut: bool = True,
         e: float = 0.5,
+        block_type: str = "std",
     ) -> None:
         super().__init__()
         c_ = int(c2 * e)
@@ -25,7 +196,7 @@ class C3K(nn.Module):
         self.cv2 = Conv(c1, c_, 1, 1)
         self.m = nn.Sequential(
             *[
-                Bottleneck(c_, c_, shortcut, e=1.0)
+                _build_c3k2_block(c_, c_, shortcut, block_type=block_type)
                 for _ in range(n)
             ]
         )
@@ -38,15 +209,24 @@ class C3K(nn.Module):
 
 class C3k2(nn.Module):
     """C3k2：C3 模块，使用 2 个 Bottleneck 模块。"""
-    def __init__(self, c1: int, c2: int, n: int = 1, shortcut: bool = True, e: float = 0.5, c3k: bool = False) -> None:
+    def __init__(
+        self,
+        c1: int,
+        c2: int,
+        n: int = 1,
+        shortcut: bool = True,
+        e: float = 0.5,
+        c3k: bool = False,
+        block_type: str = "std",
+    ) -> None:
         super().__init__()
         self.c = int(c2 * e)
         self.cv1 = Conv(c1, 2 * self.c, 1, 1)
         self.cv2 = Conv((2 + n) * self.c, c2, 1)
         if c3k:
-            self.m = nn.ModuleList(C3K(self.c, self.c, 2, shortcut, e=1.0) for _ in range(n))
+            self.m = nn.ModuleList(C3K(self.c, self.c, 2, shortcut, e=1.0, block_type=block_type) for _ in range(n))
         else:
-            self.m = nn.ModuleList(Bottleneck(self.c, self.c, shortcut, e=1.0) for _ in range(n))
+            self.m = nn.ModuleList(_build_c3k2_block(self.c, self.c, shortcut, block_type=block_type) for _ in range(n))
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         y = list(self.cv1(x).chunk(2, 1))
