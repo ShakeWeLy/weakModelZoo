@@ -31,6 +31,9 @@ warmup_momentum = 0.8
 [loss]
 box = 7.5
 cls = 0.5                       # base gain; loss applies nc / 80 scaling (nc=1 -> effective 0.00625)
+cls_loss = "bce"                # 可选 "bce" / "vfl" (Varifocal Loss)
+vfl_alpha = 0.75                # VFL 负样本缩放系数
+vfl_gamma = 2.0                 # VFL 负样本聚焦指数
 dfl = 1.5
 tal_topk = 10
 tal_alpha = 0.5
@@ -69,8 +72,10 @@ vis_seed = 42                    # 固定随机抽样种子，避免只取排在
 auto_features = true             # 开关：训练完成后自动运行特征冗余分析 (analyze_features.py)
 auto_cost = true                 # 开关：训练完成后自动运行模块复杂度与耗时分析 (analyze_cost.py)
 auto_heads = true                # 开关：训练完成后自动运行检测头与小目标尺度归因分析 (analyze_heads.py)
+auto_fn = true                   # 开关：训练完成后自动运行漏检 (FN) 归因分析 (analyze_fn.py)
 checkpoint = "best"
 splits = ["val", "test"]
+fn_splits = ["test"]
 split = "val"
 max_images = 64
 seed = 42                        # 特征采样与热图可视化固定随机种子
@@ -101,6 +106,7 @@ visualize_num = 3
 [quick.analysis]
 device = "cpu"
 splits = ["val"]
+fn_splits = ["val"]
 max_images = 4
 visualize_images = 3
 runs = 1

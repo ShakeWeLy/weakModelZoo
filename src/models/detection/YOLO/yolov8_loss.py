@@ -51,6 +51,11 @@ class YOLOv8Loss(nn.Module):
         # can drive every class logit negative, leaving TAL with no useful positives.
         self.cls_gain = float(hyp.get("cls", 0.5)) * (self.nc / 80.0)
         self.dfl_gain = float(hyp.get("dfl", 1.5))
+        self.cls_loss_type = str(hyp.get("cls_loss", "bce")).lower()
+        if self.cls_loss_type not in {"bce", "vfl"}:
+            raise ValueError(f"未知 cls_loss: {self.cls_loss_type}（可选 bce / vfl）")
+        self.vfl_alpha = float(hyp.get("vfl_alpha", 0.75))
+        self.vfl_gamma = float(hyp.get("vfl_gamma", 2.0))
         self.bce = nn.BCEWithLogitsLoss(reduction="none")
         self.assigner = TaskAlignedAssigner(
             topk=int(hyp.get("tal_topk", 10)),
@@ -63,8 +68,13 @@ class YOLOv8Loss(nn.Module):
         self.register_buffer("proj", torch.arange(self.reg_max, dtype=torch.float32))
 
     def describe(self) -> str:
+        cls_desc = (
+            f"vfl(α={self.vfl_alpha},γ={self.vfl_gamma})"
+            if self.cls_loss_type == "vfl"
+            else "bce"
+        )
         return (
-            f"损失 box={self.box_gain:.4f} cls={self.cls_gain:.4f} dfl={self.dfl_gain:.4f} | "
+            f"损失 box={self.box_gain:.4f} cls={self.cls_gain:.4f}({cls_desc}) dfl={self.dfl_gain:.4f} | "
             f"TAL topk={self.assigner.topk} α={self.assigner.alpha} β={self.assigner.beta} | reg_max={self.reg_max}"
         )
 
@@ -123,7 +133,14 @@ class YOLOv8Loss(nn.Module):
         loss = torch.zeros(3, device=device)
 
         # cls
-        loss[1] = self.bce(pred_scores, target_scores.to(dtype)).sum() / target_scores_sum
+        if self.cls_loss_type == "vfl":
+            pred_f = pred_scores.float()
+            gt_f = target_scores.float()
+            bce = F.binary_cross_entropy_with_logits(pred_f, gt_f, reduction="none")
+            vfl_weight = self.vfl_alpha * pred_f.sigmoid().pow(self.vfl_gamma) * (gt_f <= 0.0).float() + gt_f
+            loss[1] = ((bce * vfl_weight).sum() / target_scores_sum).to(dtype)
+        else:
+            loss[1] = self.bce(pred_scores, target_scores.to(dtype)).sum() / target_scores_sum
 
         # box + dfl
         if fg_mask.sum():

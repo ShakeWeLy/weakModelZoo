@@ -144,6 +144,7 @@ class Detect(nn.Module):
         strides: Sequence[int] = DEFAULT_STRIDES,
         reg_max: int = 16,
         dw_cls: bool = False,
+        cls_min_ch: int | None = None,
     ) -> None:
         super().__init__()
         self.nc = nc
@@ -152,10 +153,12 @@ class Detect(nn.Module):
         self.no = nc + reg_max * 4
         if len(strides) != self.nl:
             raise ValueError("ch / strides 尺度数需一致")
+        if cls_min_ch is not None and int(cls_min_ch) <= 0:
+            raise ValueError(f"cls_min_ch 必须为正整数，收到 {cls_min_ch}")
         self.register_buffer("stride", torch.tensor(strides, dtype=torch.float32))
 
         c2 = max(16, ch[0] // 4, reg_max * 4)
-        c3 = max(ch[0], min(nc, 100))
+        c3 = max(ch[0], min(nc, 100), 0 if cls_min_ch is None else int(cls_min_ch))
         self.cv2 = nn.ModuleList(
             nn.Sequential(Conv(x, c2, 3), Conv(c2, c2, 3), nn.Conv2d(c2, 4 * reg_max, 1)) for x in ch
         )

@@ -169,7 +169,8 @@ class YOLO11(nn.Module):
         depth_multiple: float | None = None,
         width_multiple: float | None = None,
         reg_max: int = 16,
-        dw_cls: bool = False,
+        dw_cls: bool | None = None,
+        cls_min_ch: int | None = None,
         c2psa_n: int | None = None,
         official: bool = False,
         block_type: str = "std",
@@ -186,10 +187,9 @@ class YOLO11(nn.Module):
         gd, gw = VARIANTS[variant]
         gd = gd if depth_multiple is None else depth_multiple
         gw = gw if width_multiple is None else width_multiple
-        if official:
-            dw_cls = True
-            if c2psa_n is None:
-                c2psa_n = _Scaler(gw, gd).n(2)
+        resolved_dw_cls = bool(official) if dw_cls is None else bool(dw_cls)
+        if official and c2psa_n is None:
+            c2psa_n = _Scaler(gw, gd).n(2)
         self.variant = variant
         self.block_type = block_type
         self.head_mode = head_mode
@@ -218,7 +218,14 @@ class YOLO11(nn.Module):
             p2_ch=self.backbone.p2_channels if need_p2 else None,
         )
         strides = HEAD_STRIDE_MAP[head_mode]
-        self.detect = Detect(nc, self.neck.out_channels, strides, reg_max=reg_max, dw_cls=dw_cls)
+        self.detect = Detect(
+            nc,
+            self.neck.out_channels,
+            strides,
+            reg_max=reg_max,
+            dw_cls=resolved_dw_cls,
+            cls_min_ch=cls_min_ch,
+        )
 
     @property
     def nc(self) -> int:

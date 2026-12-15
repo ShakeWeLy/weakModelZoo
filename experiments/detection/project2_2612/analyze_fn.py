@@ -312,8 +312,7 @@ def _plot_fn_summary(
     return save_path
 
 
-def main() -> None:
-    args = parse_args()
+def analyze(args: argparse.Namespace) -> Path:
     run_dir = args.run_dir.expanduser().resolve()
     cfg = _load_config(run_dir / "config.yaml")
     data_dir = _resolve_data_dir(cfg, args.data_dir)
@@ -546,6 +545,55 @@ def main() -> None:
     if cls_low_confs:
         print(f"cls_low 置信度分布: {cls_low_bins}")
     print("输出目录:", out_dir)
+    return out_dir
+
+
+def analyze_run(
+    run_dir: Path | str,
+    *,
+    device: str | torch.device | None = None,
+    checkpoint: str = "best",
+    split: str = "test",
+    data_dir: Path | None = None,
+    conf: float = 0.25,
+    low_conf: float = 0.001,
+    iou: float = 0.6,
+    match_iou: float = 0.5,
+    near_iou: float = 0.1,
+    max_det: int = 300,
+    batch_size: int = 8,
+    num_workers: int = 0,
+    crop_size: int = 128,
+    max_gallery_per_cause: int = 16,
+    fuse: bool = True,
+) -> Path:
+    """Convenience entry point used by ``train.py``."""
+    return analyze(argparse.Namespace(
+        run_dir=Path(run_dir),
+        checkpoint=checkpoint,
+        split=split,
+        data_dir=data_dir,
+        conf=conf,
+        low_conf=low_conf,
+        iou=iou,
+        match_iou=match_iou,
+        near_iou=near_iou,
+        max_det=max_det,
+        tiny_thres=16.0,
+        small_thres=32.0,
+        medium_thres=96.0,
+        batch_size=batch_size,
+        num_workers=num_workers,
+        device=str(device) if device is not None else None,
+        crop_size=crop_size,
+        max_gallery_per_cause=max_gallery_per_cause,
+        fuse=fuse,
+        output_dir=None,
+    ))
+
+
+def main() -> None:
+    analyze(parse_args())
 
 
 if __name__ == "__main__":

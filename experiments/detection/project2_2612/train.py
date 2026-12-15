@@ -200,6 +200,30 @@ def main() -> None:
                 vis_seed=int(test_cfg.get("vis_seed", 42)),
             )
 
+    if analysis_cfg.get("auto_fn", False):
+        from analyze_fn import analyze_run as analyze_fn_run
+        from trainer.config import ROOT as _REPO_ROOT
+
+        data_cfg_path = Path(cfg["dataset"]["data_dir"])
+        data_root = data_cfg_path if data_cfg_path.is_absolute() else (_REPO_ROOT / data_cfg_path).resolve()
+        test_cfg = cfg.get("test", {})
+        fn_splits = analysis_cfg.get("fn_splits") or [analysis_cfg.get("split", "test")]
+        for fn_split in fn_splits:
+            if not (data_root / "images" / str(fn_split)).is_dir():
+                print(f"[warn] 漏检归因跳过不存在的 split={fn_split}: {data_root}")
+                continue
+            analyze_fn_run(
+                recorder.run_dir,
+                device=analysis_cfg.get("device") or device,
+                checkpoint=str(analysis_cfg.get("checkpoint", "best")),
+                split=str(fn_split),
+                conf=float(test_cfg.get("vis_conf_thres", 0.25)),
+                low_conf=float(test_cfg.get("conf_thres", 0.001)),
+                iou=float(test_cfg.get("iou_thres", 0.6)),
+                max_det=int(test_cfg.get("max_det", 300)),
+                batch_size=int(analysis_cfg.get("head_batch_size", 8)),
+            )
+
 
 if __name__ == "__main__":
     main()
