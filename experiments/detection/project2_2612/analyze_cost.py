@@ -136,6 +136,16 @@ STATIC_SUBMODULE_SPECS_AFTER_C2PSA: tuple[tuple[str, str, str, str], ...] = (
     ("Neck/c3k2_p3.cv1", "neck.c3k2_p3.cv1", "leaf", "neck.c3k2_p3"),
     ("Neck/c3k2_p3.m.0 (Bottleneck)", "neck.c3k2_p3.m.0", "block", "neck.c3k2_p3"),
     ("Neck/c3k2_p3.cv2", "neck.c3k2_p3.cv2", "leaf", "neck.c3k2_p3"),
+    ("Neck/reduce3", "neck.reduce3", "substage", "neck"),
+    ("Neck/c3k2_p2", "neck.c3k2_p2", "substage", "neck"),
+    ("Neck/c3k2_p2.cv1", "neck.c3k2_p2.cv1", "leaf", "neck.c3k2_p2"),
+    ("Neck/c3k2_p2.m.0 (Bottleneck)", "neck.c3k2_p2.m.0", "block", "neck.c3k2_p2"),
+    ("Neck/c3k2_p2.cv2", "neck.c3k2_p2.cv2", "leaf", "neck.c3k2_p2"),
+    ("Neck/down2", "neck.down2", "substage", "neck"),
+    ("Neck/c3k2_n3", "neck.c3k2_n3", "substage", "neck"),
+    ("Neck/c3k2_n3.cv1", "neck.c3k2_n3.cv1", "leaf", "neck.c3k2_n3"),
+    ("Neck/c3k2_n3.m.0 (Bottleneck)", "neck.c3k2_n3.m.0", "block", "neck.c3k2_n3"),
+    ("Neck/c3k2_n3.cv2", "neck.c3k2_n3.cv2", "leaf", "neck.c3k2_n3"),
     ("Neck/down3", "neck.down3", "substage", "neck"),
     ("Neck/c3k2_n4", "neck.c3k2_n4", "substage", "neck"),
     ("Neck/c3k2_n4.cv1", "neck.c3k2_n4.cv1", "leaf", "neck.c3k2_n4"),
@@ -148,27 +158,43 @@ STATIC_SUBMODULE_SPECS_AFTER_C2PSA: tuple[tuple[str, str, str, str], ...] = (
     ("Neck/c3k2_n5.cv2", "neck.c3k2_n5.cv2", "leaf", "neck.c3k2_n5"),
     # ---- Detect Head (Task-Aligned DFL) ----
     ("Detect/cv2 (Box branch all scales)", "detect.cv2", "substage", "detect"),
-    ("Detect/cv2.0 (Box P3 80x80)", "detect.cv2.0", "block", "detect.cv2"),
-    ("Detect/cv2.0.0 (Conv3x3)", "detect.cv2.0.0", "leaf", "detect.cv2.0"),
-    ("Detect/cv2.0.1 (Conv3x3)", "detect.cv2.0.1", "leaf", "detect.cv2.0"),
-    ("Detect/cv2.0.2 (Conv1x1)", "detect.cv2.0.2", "leaf", "detect.cv2.0"),
-    ("Detect/cv2.1 (Box P4 40x40)", "detect.cv2.1", "block", "detect.cv2"),
-    ("Detect/cv2.1.0 (Conv3x3)", "detect.cv2.1.0", "leaf", "detect.cv2.1"),
-    ("Detect/cv2.1.1 (Conv3x3)", "detect.cv2.1.1", "leaf", "detect.cv2.1"),
-    ("Detect/cv2.1.2 (Conv1x1)", "detect.cv2.1.2", "leaf", "detect.cv2.1"),
-    ("Detect/cv2.2 (Box P5 20x20)", "detect.cv2.2", "block", "detect.cv2"),
-    ("Detect/cv2.2.0 (Conv3x3)", "detect.cv2.2.0", "leaf", "detect.cv2.2"),
-    ("Detect/cv2.2.1 (Conv3x3)", "detect.cv2.2.1", "leaf", "detect.cv2.2"),
-    ("Detect/cv2.2.2 (Conv1x1)", "detect.cv2.2.2", "leaf", "detect.cv2.2"),
     ("Detect/cv3 (Cls branch all scales)", "detect.cv3", "substage", "detect"),
     ("Detect/dfl", "detect.dfl", "substage", "detect"),
 )
 
 
-def _detect_cv3_specs(modules: dict[str, nn.Module]) -> list[tuple[str, str, str, str]]:
-    """Build Detect/cv3 breakdown supporting both Conv3x3 and DWConv+PWConv heads."""
-    scale_labels = ("P3 80x80", "P4 40x40", "P5 20x20")
+def _detect_scale_labels(model: nn.Module, num_heads: int) -> list[str]:
+    import math
+
+    stride_buf = getattr(getattr(model, "detect", None), "stride", None)
+    strides = (
+        [int(round(float(s))) for s in stride_buf.tolist()]
+        if stride_buf is not None and len(stride_buf) == num_heads
+        else [8 * (2**i) for i in range(num_heads)]
+    )
+    labels: list[str] = []
+    for idx, s in enumerate(strides):
+        side = 640 // s if s > 0 else 0
+        level = int(round(math.log2(s))) if s > 0 else idx + 3
+        p_name = f"P{level}" if s > 0 and (1 << level) == s else f"H{idx}_s{s}"
+        labels.append(f"{p_name} {side}x{side}")
+    return labels
+
+
+def _detect_branch_specs(model: nn.Module, modules: dict[str, nn.Module]) -> list[tuple[str, str, str, str]]:
+    """Build Detect/cv2 and Detect/cv3 breakdown using actual head strides."""
+    num_heads = len(getattr(getattr(model, "detect", None), "cv3", [])) or 3
+    scale_labels = _detect_scale_labels(model, num_heads)
     specs: list[tuple[str, str, str, str]] = []
+    for idx, scale in enumerate(scale_labels):
+        b2 = f"detect.cv2.{idx}"
+        if b2 in modules:
+            specs.extend([
+                (f"Detect/cv2.{idx} (Box {scale})", b2, "block", "detect.cv2"),
+                (f"Detect/cv2.{idx}.0 (Conv3x3)", f"{b2}.0", "leaf", b2),
+                (f"Detect/cv2.{idx}.1 (Conv3x3)", f"{b2}.1", "leaf", b2),
+                (f"Detect/cv2.{idx}.2 (Conv1x1)", f"{b2}.2", "leaf", b2),
+            ])
     for idx, scale in enumerate(scale_labels):
         b_path = f"detect.cv3.{idx}"
         if b_path not in modules:
@@ -186,7 +212,7 @@ def _detect_cv3_specs(modules: dict[str, nn.Module]) -> list[tuple[str, str, str
                 specs.append((f"Detect/cv3.{idx}.{layer_idx} (Conv3x3)", l_path, "leaf", b_path))
         if f"{b_path}.2" in modules:
             specs.append((f"Detect/cv3.{idx}.2 (Conv1x1)", f"{b_path}.2", "leaf", b_path))
-    return specs
+    return [item for item in specs if item[1] in modules]
 
 
 def _resolve_target_specs(model: nn.Module, detail: str) -> tuple[tuple[str, str, str, str], ...]:
@@ -204,7 +230,7 @@ def _resolve_target_specs(model: nn.Module, detail: str) -> tuple[tuple[str, str
             specs.append((label, mod_name, kind, parent))
     specs.extend(_c2psa_specs(modules))
     specs.extend(item for item in STATIC_SUBMODULE_SPECS_AFTER_C2PSA if item[1] in modules)
-    specs.extend(_detect_cv3_specs(modules))
+    specs.extend(_detect_branch_specs(model, modules))
     return tuple(specs)
 
 

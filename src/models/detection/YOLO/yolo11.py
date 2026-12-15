@@ -15,7 +15,14 @@ from src.models.detection.YOLO.yolov8 import (
 )
 from src.models.detection.YOLO.yolo11_common import C2PSA, C3k2, SPDConv
 
-HEAD_MODES = ("p345", "p34", "p3")
+HEAD_MODES = ("p345", "p34", "p3", "p23", "p2")
+HEAD_STRIDE_MAP: dict[str, tuple[int, ...]] = {
+    "p345": DEFAULT_STRIDES,
+    "p34": (8, 16),
+    "p3": (8,),
+    "p23": (4, 8),
+    "p2": (4,),
+}
 
 
 class YOLO11Backbone(nn.Module):
@@ -61,7 +68,7 @@ class YOLO11Backbone(nn.Module):
 
 
 class YOLO11Neck(nn.Module):
-    """PANet / FPN neck，支持裁剪 P5/P4 检测支路与 P2→P3 SPD-Conv 融合。"""
+    """PANet / FPN neck，支持裁剪 P5/P4 检测支路、P2→P3 SPD-Conv 融合与 P2 检测输出。"""
 
     def __init__(
         self,
@@ -79,18 +86,29 @@ class YOLO11Neck(nn.Module):
             raise ValueError(f"未知 head_mode: {head_mode}（可选 {', '.join(HEAD_MODES)}）")
         self.head_mode = head_mode
         s = _Scaler(gw, gd)
-        c3, c4, c5 = s.c(256), s.c(512), s.c(1024)
+        c2, c3, c4, c5 = s.c(128), s.c(256), s.c(512), s.c(1024)
         self.up = nn.Upsample(scale_factor=2, mode="nearest")
         self.reduce5 = Conv(ch5, c4, 1, 1)
         self.c3k2_p4 = C3k2(c4 + ch4, c4, s.n(2), shortcut=False, block_type=block_type)
         self.reduce4 = Conv(c4, c3, 1, 1)
-        if p2_ch is not None:
+        use_p2_to_p3 = p2_ch is not None and head_mode not in ("p2", "p23")
+        if use_p2_to_p3:
+            assert p2_ch is not None
             self.p2_to_p3: SPDConv | None = SPDConv(p2_ch, p2_ch, k=3)
             p3_in = c3 + ch3 + p2_ch
         else:
             self.p2_to_p3 = None
             p3_in = c3 + ch3
         self.c3k2_p3 = C3k2(p3_in, c3, s.n(2), shortcut=False, block_type=block_type)
+
+        if head_mode in ("p2", "p23"):
+            if p2_ch is None:
+                raise ValueError(f"head_mode={head_mode} 需要传入 Backbone 的 p2_ch")
+            self.reduce3 = Conv(c3, c2, 1, 1)
+            self.c3k2_p2 = C3k2(c2 + p2_ch, c2, s.n(2), shortcut=False, block_type=block_type)
+        if head_mode == "p23":
+            self.down2 = Conv(c2, c2, 3, 2)
+            self.c3k2_n3 = C3k2(c2 + c2, c3, s.n(2), shortcut=False, block_type=block_type)
 
         if head_mode in ("p34", "p345"):
             self.down3 = Conv(c3, c3, 3, 2)
@@ -99,8 +117,12 @@ class YOLO11Neck(nn.Module):
             self.down4 = Conv(c4, c4, 3, 2)
             self.c3k2_n5 = C3k2(c4 + c4, c5, s.n(2), shortcut=False, block_type=block_type)
 
-        if head_mode == "p3":
-            self.out_channels: tuple[int, ...] = (c3,)
+        if head_mode == "p2":
+            self.out_channels: tuple[int, ...] = (c2,)
+        elif head_mode == "p23":
+            self.out_channels = (c2, c3)
+        elif head_mode == "p3":
+            self.out_channels = (c3,)
         elif head_mode == "p34":
             self.out_channels = (c3, c4)
         else:
@@ -119,6 +141,14 @@ class YOLO11Neck(nn.Module):
         if self.p2_to_p3 is not None and p2 is not None:
             p3_parts.append(self.p2_to_p3(p2))
         x3 = self.c3k2_p3(torch.cat(p3_parts, 1))
+        if self.head_mode in ("p2", "p23"):
+            assert p2 is not None
+            x3_r = self.reduce3(x3)
+            x2 = self.c3k2_p2(torch.cat((self.up(x3_r), p2), 1))
+            if self.head_mode == "p2":
+                return (x2,)
+            n3 = self.c3k2_n3(torch.cat((self.down2(x2), x3_r), 1))
+            return (x2, n3)
         if self.head_mode == "p3":
             return (x3,)
         n4 = self.c3k2_n4(torch.cat((self.down3(x3), self.reduce4(x4)), 1))
@@ -166,13 +196,16 @@ class YOLO11(nn.Module):
         self.p2_to_p3 = p2_to_p3
         self.stage5_scale = stage5_scale
         self.stage5_c3k = stage5_c3k
+        if p2_to_p3 and head_mode in ("p2", "p23"):
+            raise ValueError(f"head_mode={head_mode} 已直接包含 P2 特征融合与输出，无需再设 p2_to_p3=True")
+        need_p2 = p2_to_p3 or head_mode in ("p2", "p23")
         self.backbone = YOLO11Backbone(
             gw,
             gd,
             in_channels,
             c2psa_n=2 if c2psa_n is None else c2psa_n,
             block_type=block_type,
-            return_p2=p2_to_p3,
+            return_p2=need_p2,
             stage5_scale=stage5_scale,
             stage5_c3k=stage5_c3k,
         )
@@ -182,9 +215,9 @@ class YOLO11(nn.Module):
             gd,
             block_type=block_type,
             head_mode=head_mode,
-            p2_ch=self.backbone.p2_channels if p2_to_p3 else None,
+            p2_ch=self.backbone.p2_channels if need_p2 else None,
         )
-        strides = DEFAULT_STRIDES[: len(self.neck.out_channels)]
+        strides = HEAD_STRIDE_MAP[head_mode]
         self.detect = Detect(nc, self.neck.out_channels, strides, reg_max=reg_max, dw_cls=dw_cls)
 
     @property
