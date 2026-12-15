@@ -48,7 +48,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--analyze", action="store_true", help="强制开启训练后特征冗余分析（覆盖 analysis.auto_features=false）")
     parser.add_argument("--no-features", action="store_true", help="训练结束后跳过特征冗余分析（默认按 analysis.auto_features=true）")
     parser.add_argument("--no-cost", action="store_true", help="训练结束后跳过模块耗时与复杂度分析（默认按 analysis.auto_cost=true）")
-    parser.add_argument("--no-analyze", action="store_true", help="训练结束后同时跳过特征分析与模块耗时分析")
+    parser.add_argument("--no-heads", action="store_true", help="训练结束后跳过检测头与小目标尺度归因分析（默认按 analysis.auto_heads=true）")
+    parser.add_argument("--no-analyze", action="store_true", help="训练结束后同时跳过特征分析、模块耗时分析与检测头归因分析")
     return parser.parse_args()
 
 
@@ -113,6 +114,8 @@ def main() -> None:
         analysis_cfg["auto_features"] = False
     if args.no_cost or args.no_analyze:
         analysis_cfg["auto_cost"] = False
+    if args.no_heads or args.no_analyze:
+        analysis_cfg["auto_heads"] = False
 
     runs_root = model_output_dir(cfg)
     name, overwrite = resolve_run_name(args, cfg, runs_root)
@@ -170,6 +173,32 @@ def main() -> None:
             warmup=int(analysis_cfg.get("warmup", 3)),
             iterations=int(analysis_cfg.get("iterations", 10)),
         )
+
+    if analysis_cfg.get("auto_heads", True):
+        from analyze_heads import analyze_run as analyze_heads_run
+        from trainer.config import ROOT as _REPO_ROOT
+
+        data_cfg_path = Path(cfg["dataset"]["data_dir"])
+        data_root = data_cfg_path if data_cfg_path.is_absolute() else (_REPO_ROOT / data_cfg_path).resolve()
+        test_cfg = cfg.get("test", {})
+        head_splits = analysis_cfg.get("head_splits") or analysis_cfg.get("splits") or [analysis_cfg.get("split", "test")]
+        for head_split in head_splits:
+            if not (data_root / "images" / str(head_split)).is_dir():
+                print(f"[warn] 检测头归因跳过不存在的 split={head_split}: {data_root}")
+                continue
+            analyze_heads_run(
+                recorder.run_dir,
+                device=analysis_cfg.get("device") or device,
+                checkpoint=str(analysis_cfg.get("checkpoint", "best")),
+                split=str(head_split),
+                conf=float(test_cfg.get("vis_conf_thres", 0.25)),
+                eval_conf=float(test_cfg.get("conf_thres", 0.001)),
+                iou=float(test_cfg.get("iou_thres", 0.6)),
+                max_det=int(test_cfg.get("max_det", 300)),
+                batch_size=int(analysis_cfg.get("head_batch_size", 8)),
+                visualize_num=int(test_cfg.get("visualize_num", 20)),
+                vis_seed=int(test_cfg.get("vis_seed", 42)),
+            )
 
 
 if __name__ == "__main__":

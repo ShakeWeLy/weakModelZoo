@@ -68,6 +68,7 @@ vis_seed = 42                    # 固定随机抽样种子，避免只取排在
 [analysis]
 auto_features = true             # 开关：训练完成后自动运行特征冗余分析 (analyze_features.py)
 auto_cost = true                 # 开关：训练完成后自动运行模块复杂度与耗时分析 (analyze_cost.py)
+auto_heads = true                # 开关：训练完成后自动运行检测头与小目标尺度归因分析 (analyze_heads.py)
 checkpoint = "best"
 splits = ["val", "test"]
 split = "val"

@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
-# 对指定 run（或多个 run）执行特征冗余分析 (analyze_features.py) 与模块耗时/复杂度分析 (analyze_cost.py)。
+# 对指定 run（或多个 run）执行特征冗余分析 (analyze_features.py)、模块耗时分析 (analyze_cost.py) 与检测头归因分析 (analyze_heads.py)。
 #
 # 用法（仓库根目录）：
 #   bash experiments/detection/project2_2612/run_analysis.sh experiments/detection/project2_2612/runs/YOLO11/<run-name>
 #   bash experiments/detection/project2_2612/run_analysis.sh --device cuda <run1> <run2>
 #   bash experiments/detection/project2_2612/run_analysis.sh --no-features <run>
 #   bash experiments/detection/project2_2612/run_analysis.sh --no-cost <run>
-#   RUN_FEATURES=1 RUN_COST=1 DEVICE=cuda bash experiments/detection/project2_2612/run_analysis.sh <run>
+#   bash experiments/detection/project2_2612/run_analysis.sh --no-heads <run>
+#   RUN_FEATURES=1 RUN_COST=1 RUN_HEADS=1 DEVICE=cuda bash experiments/detection/project2_2612/run_analysis.sh <run>
 
 set -euo pipefail
 
@@ -16,6 +17,7 @@ cd "$ROOT"
 PYTHON_BIN="${PYTHON_BIN:-python}"
 RUN_FEATURES="${RUN_FEATURES:-1}"
 RUN_COST="${RUN_COST:-1}"
+RUN_HEADS="${RUN_HEADS:-1}"
 DEVICE="${DEVICE:-cuda}"
 CHECKPOINT="${CHECKPOINT:-best}"
 SPLIT="${SPLIT:-val,test}"
@@ -39,6 +41,7 @@ usage() {
   --batch-size <N>          耗时分析 batch size，默认 1
   --no-features             关闭特征冗余分析 (analyze_features.py)
   --no-cost                 关闭模块耗时与复杂度分析 (analyze_cost.py)
+  --no-heads                关闭检测头与小目标归因分析 (analyze_heads.py)
   -h, --help                显示帮助
 EOF
 }
@@ -74,6 +77,10 @@ while [[ $# -gt 0 ]]; do
       RUN_COST=0
       shift
       ;;
+    --no-heads)
+      RUN_HEADS=0
+      shift
+      ;;
     -h|--help)
       usage
       exit 0
@@ -94,7 +101,7 @@ fi
 for run_dir in "${RUN_DIRS[@]}"; do
   echo "========================================"
   echo "[$(date '+%F %T')] analyze: $run_dir"
-  echo "device=$DEVICE | checkpoint=$CHECKPOINT | features=$RUN_FEATURES | cost=$RUN_COST"
+  echo "device=$DEVICE | checkpoint=$CHECKPOINT | features=$RUN_FEATURES | cost=$RUN_COST | heads=$RUN_HEADS"
   echo "========================================"
 
   if [[ "$RUN_FEATURES" == "1" ]]; then
@@ -125,6 +132,22 @@ for run_dir in "${RUN_DIRS[@]}"; do
       --iterations "$ITERATIONS"
   else
     echo "[skip] analyze_cost.py (RUN_COST=$RUN_COST)"
+  fi
+
+  if [[ "$RUN_HEADS" == "1" ]]; then
+    IFS=',' read -r -a HEAD_SPLIT_LIST <<< "$SPLIT"
+    for sp in "${HEAD_SPLIT_LIST[@]}"; do
+      sp="${sp//[[:space:]]/}"
+      [[ -z "$sp" ]] && continue
+      "$PYTHON_BIN" experiments/detection/project2_2612/analyze_heads.py \
+        "$run_dir" \
+        --checkpoint "$CHECKPOINT" \
+        --split "$sp" \
+        --vis-seed "$ANALYSIS_SEED" \
+        --device "$DEVICE"
+    done
+  else
+    echo "[skip] analyze_heads.py (RUN_HEADS=$RUN_HEADS)"
   fi
 
   echo "[$(date '+%F %T')] done: $run_dir"

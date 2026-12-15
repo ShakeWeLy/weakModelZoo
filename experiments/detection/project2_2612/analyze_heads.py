@@ -701,6 +701,53 @@ def analyze(args: argparse.Namespace) -> Path:
     return out_dir
 
 
+def analyze_run(
+    run_dir: Path,
+    *,
+    device: torch.device | str | None = None,
+    checkpoint: str = "best",
+    split: str = "test",
+    data_dir: Path | None = None,
+    conf: float = 0.25,
+    eval_conf: float = 0.001,
+    iou: float = 0.6,
+    match_iou: float = 0.5,
+    max_det: int = 300,
+    tiny_thres: float = 16.0,
+    small_thres: float = 32.0,
+    medium_thres: float = 96.0,
+    max_images: int = 0,
+    batch_size: int = 8,
+    num_workers: int = 0,
+    visualize_num: int = 20,
+    vis_seed: int = 42,
+    fuse: bool = True,
+) -> Path:
+    """Convenience entry point used by ``train.py``."""
+    return analyze(argparse.Namespace(
+        run_dir=Path(run_dir),
+        checkpoint=checkpoint,
+        split=split,
+        data_dir=data_dir,
+        conf=conf,
+        eval_conf=eval_conf,
+        iou=iou,
+        match_iou=match_iou,
+        max_det=max_det,
+        tiny_thres=tiny_thres,
+        small_thres=small_thres,
+        medium_thres=medium_thres,
+        max_images=max_images,
+        batch_size=batch_size,
+        num_workers=num_workers,
+        device=str(device) if device is not None else None,
+        visualize_num=visualize_num,
+        vis_seed=vis_seed,
+        fuse=fuse,
+        output_dir=None,
+    ))
+
+
 def main() -> None:
     analyze(parse_args())
 
