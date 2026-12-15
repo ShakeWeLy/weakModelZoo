@@ -15,14 +15,21 @@ YOLO11 训练与验证固定使用 FP32：全局配置和各模型配置均设�
 ```text
 project2_2612/
 ├── README.md
+├── docs/
+│   ├── fast模式实验报告.md
+│   └── 轻量化与小目标消融实验报告.md
 ├── train.py
 ├── eval.py                      # 独立评估脚本（训练后默认自动调用）
 ├── analyze_features.py          # 通用特征工具驱动的 YOLO11 特征分析
-├── analyze_cost.py              # 模块参数量、FLOPs 估算和三轮延迟
-├── run_analysis.sh              # 一键串行运行特征分析与 CUDA 耗时分析（支持开关）
+├── analyze_cost.py              # 模块参数量、FLOPs 估算和三轮延迟（含 RepConv 部署融合）
+├── analyze_heads.py             # 检测头（P3/P4/P5）贡献归因与目标尺度召回分析
+├── run_analysis.sh              # 一键串行运行特征分析、复杂度分析与检测头归因分析（支持开关）
+├── run_yolo11.sh                # YOLO11s 队列脚本
+├── run_yolo11_p3_p2.sh          # P3-only / P3+P4 + P2->P3 SPD-Conv 消融队列
+├── run_yolo11_p3_p2_v2.sh       # P3+P2 + PConv / RepConv / Lite-Stage5 消融队列
 ├── configs/
 │   ├── global.toml
-│   └── models/yolo11s.toml
+│   └── models/                  # yolo11s / official / p3_p2 / lite5 / pconv / repconv 等配置
 └── trainer/                 # 沿用 project2_2611 的通用检测训练流程
 ```
 
@@ -50,7 +57,7 @@ bash experiments/detection/project2_2612/run_yolo11.sh
 bash experiments/detection/project2_2612/run_yolo11.sh --fast
 ```
 
-脚本按 seed 顺序串行训练，默认在训练完成后自动评估 `test.splits`（`val` 与 `test`）、特征冗余（`analysis.auto_features = true`）以及模块耗时与复杂度（`analysis.auto_cost = true`），并将指标写入 `<run>/predictions/`、`<run>/feature_analysis/`、`<run>/module_cost/` 与 `summary.json`。可用 `--no-test`、`--no-features`、`--no-cost` 或 `--no-analyze`（以及 `--set analysis.auto_features=false` 等）按需关闭。也可单独重跑评估或一键重跑全部分析：
+脚本按 seed 顺序串行训练，默认在训练完成后自动评估 `test.splits`（`val` 与 `test`）、特征冗余（`analysis.auto_features = true`）、模块耗时与复杂度（`analysis.auto_cost = true`）以及检测头归因（`analysis.auto_heads = true`），并将指标写入 `<run>/predictions/`、`<run>/feature_analysis/`、`<run>/module_cost/`、`<run>/head_analysis/` 与 `summary.json`。可用 `--no-test`、`--no-features`、`--no-cost`、`--no-heads` 或 `--no-analyze`（以及 `--set analysis.auto_features=false` 等）按需关闭。也可单独重跑评估或一键重跑全部分析：
 
 ```bash
 python experiments/detection/project2_2612/eval.py \
@@ -92,3 +99,14 @@ python experiments/detection/project2_2612/analyze_cost.py \
 ```
 
 结果写入 `<run>/module_cost/<checkpoint>_img<size>_b<batch>/`，包含 `module_cost.csv` 和 `summary.json`。当前模型代码的首个下采样模块名为 `backbone.stem`，报告中列为 `Backbone/stage1 (stem)`，并继续列出实际的 stage2–stage5。顶层模块参数/FLOPs已包含其子模块，stage 明细用于拆解，不能与顶层行重复求和。参数量精确；FLOPs 是 Profiler 对可识别算子的估算；每个组件默认预热后独立计时三轮。
+
+## 检测头来源归因与实验报告
+
+对已训练权重统计各尺度目标（`tiny <16px` / `small <32px` / `medium` / `large`）来自哪个检测头（`P3 / P4 / P5`），并进行单头/去头推理消融：
+
+```bash
+python experiments/detection/project2_2612/analyze_heads.py \
+  experiments/detection/project2_2612/runs/YOLO11_official/<run-name> --split test
+```
+
+完整阶段实验记录见：[fast模式实验报告.md](docs/fast模式实验报告.md)、[轻量化与小目标消融实验报告.md](docs/轻量化与小目标消融实验报告.md)。
