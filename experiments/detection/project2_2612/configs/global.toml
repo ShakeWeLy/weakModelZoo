@@ -30,6 +30,8 @@ warmup_momentum = 0.8
 
 [loss]
 box = 7.5
+nwd_weight = 0.0                # NWD 与 CIoU 混合权重 [0, 1]（0 表示纯 CIoU；>0 同步作用于 TAL 与 Box Loss）
+nwd_c = 12.0                    # NWD 像素尺度常数 C
 cls = 0.5                       # base gain; loss applies nc / 80 scaling (nc=1 -> effective 0.00625)
 cls_loss = "bce"                # 可选 "bce" / "vfl" (Varifocal Loss)
 vfl_alpha = 0.75                # VFL 负样本缩放系数

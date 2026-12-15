@@ -1,0 +1,45 @@
+# YOLO11s (official + P2 + Lite-Stage5 + NWD+VFL+cls2.0+cv3w128+m50)。
+
+[experiments]
+name = "{date}_001_YOLO11s_official_p2_lite5_allin_V1"
+description = "{date} | YOLO11s (official + P2 + Lite-Stage5 + NWD+VFL+cls2.0+cv3w128+m50) | Det_Fly | 100 epochs"
+
+[dataset]
+mosaic_prob = 0.5
+close_mosaic = 20
+
+[model]
+arch = "yolo11"
+display_name = "YOLO11_official_p2_lite5_allin"
+
+[model.params]
+variant = "s"
+reg_max = 16
+official = true
+head_mode = "p2"
+stage5_scale = 0.5
+stage5_c3k = false
+cls_min_ch = 128
+
+[loss]
+nwd_weight = 0.5
+nwd_c = 12.0
+cls = 2.0
+cls_loss = "vfl"
+vfl_alpha = 0.75
+vfl_gamma = 2.0
+
+[hyperparameters]
+optimizer = "sgd"
+learning_rate = 0.01
+momentum = 0.937
+weight_decay = 0.0005
+num_epochs = 100
+lr_scheduler = "linear"
+lr_final_factor = 0.01
+warmup_epochs = 3.0
+warmup_bias_lr = 0.1
+warmup_momentum = 0.8
+
+[train]
+amp = false

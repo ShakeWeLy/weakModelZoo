@@ -65,3 +65,28 @@ def bbox_iou(
 
     c_area = cw * ch + eps
     return iou - (c_area - union) / c_area
+
+
+def bbox_nwd(
+    box1: torch.Tensor,
+    box2: torch.Tensor,
+    *,
+    xywh: bool = False,
+    constant: float = 12.0,
+    eps: float = 1e-7,
+) -> torch.Tensor:
+    """Normalized Wasserstein Distance (NWD) in pixel space, returning (n, 1) in (0, 1]."""
+    if constant <= 0:
+        raise ValueError(f"NWD constant 必须为正数，收到 {constant}")
+    if xywh:
+        cx1, cy1, w1, h1 = box1.chunk(4, -1)
+        cx2, cy2, w2, h2 = box2.chunk(4, -1)
+    else:
+        b1_x1, b1_y1, b1_x2, b1_y2 = box1.chunk(4, -1)
+        b2_x1, b2_y1, b2_x2, b2_y2 = box2.chunk(4, -1)
+        cx1, cy1 = (b1_x1 + b1_x2) * 0.5, (b1_y1 + b1_y2) * 0.5
+        w1, h1 = (b1_x2 - b1_x1).clamp(min=0), (b1_y2 - b1_y1).clamp(min=0)
+        cx2, cy2 = (b2_x1 + b2_x2) * 0.5, (b2_y1 + b2_y2) * 0.5
+        w2, h2 = (b2_x2 - b2_x1).clamp(min=0), (b2_y2 - b2_y1).clamp(min=0)
+    w2_sq = (cx1 - cx2) ** 2 + (cy1 - cy2) ** 2 + ((w1 - w2) ** 2 + (h1 - h2) ** 2) * 0.25
+    return torch.exp(-torch.sqrt(w2_sq + eps) / float(constant))

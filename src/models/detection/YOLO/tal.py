@@ -5,7 +5,7 @@ from __future__ import annotations
 import torch
 import torch.nn as nn
 
-from src.models.detection.YOLO.box import bbox_iou, xywh2xyxy, xyxy2xywh
+from src.models.detection.YOLO.box import bbox_iou, bbox_nwd, xywh2xyxy, xyxy2xywh
 
 
 def make_anchors(
@@ -56,14 +56,20 @@ class TaskAlignedAssigner(nn.Module):
         beta: float = 6.0,
         eps: float = 1e-9,
         stride_val: float = 16.0,
+        nwd_weight: float = 0.0,
+        nwd_c: float = 12.0,
     ) -> None:
         super().__init__()
+        if not (0.0 <= nwd_weight <= 1.0):
+            raise ValueError(f"nwd_weight 须在 [0, 1] 范围内，收到 {nwd_weight}")
         self.topk = topk
         self.num_classes = num_classes
         self.alpha = alpha
         self.beta = beta
         self.eps = eps
         self.stride_val = stride_val
+        self.nwd_weight = float(nwd_weight)
+        self.nwd_c = float(nwd_c)
 
     @torch.no_grad()
     def forward(
@@ -133,12 +139,19 @@ class TaskAlignedAssigner(nn.Module):
         idx = mask_gt.nonzero(as_tuple=True)
         scores = pd_scores[idx[0], idx[2], gt_labels[idx[0], idx[1], 0].long()]
         ious = bbox_iou(gt_bboxes[idx[0], idx[1]], pd_bboxes[idx[0], idx[2]], xywh=False, CIoU=True).squeeze(-1).clamp_(0)
+        if self.nwd_weight > 0.0:
+            nwd = bbox_nwd(
+                gt_bboxes[idx[0], idx[1]], pd_bboxes[idx[0], idx[2]], xywh=False, constant=self.nwd_c
+            ).squeeze(-1).clamp_(0)
+            metric = (1.0 - self.nwd_weight) * ious + self.nwd_weight * nwd
+        else:
+            metric = ious
         # AMP 下 scores 可能是 half，IoU 常为 float；写入前统一到目标张量 dtype
         overlaps = pd_bboxes.new_zeros(shape)
         align = pd_scores.new_zeros(shape)
-        ious = ious.to(dtype=overlaps.dtype)
-        align_v = (scores.float().pow(self.alpha) * ious.float().pow(self.beta)).to(dtype=align.dtype)
-        overlaps[idx] = ious
+        metric = metric.to(dtype=overlaps.dtype)
+        align_v = (scores.float().pow(self.alpha) * metric.float().pow(self.beta)).to(dtype=align.dtype)
+        overlaps[idx] = metric
         align[idx] = align_v
         return align, overlaps
 

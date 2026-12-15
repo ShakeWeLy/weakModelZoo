@@ -8,7 +8,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from src.models.detection.YOLO.box import bbox_iou, xywh2xyxy
+from src.models.detection.YOLO.box import bbox_iou, bbox_nwd, xywh2xyxy
 from src.models.detection.YOLO.tal import TaskAlignedAssigner, bbox2dist, dist2bbox, make_anchors
 from src.models.detection.YOLO.yolov8 import Detect
 
@@ -56,6 +56,10 @@ class YOLOv8Loss(nn.Module):
             raise ValueError(f"未知 cls_loss: {self.cls_loss_type}（可选 bce / vfl）")
         self.vfl_alpha = float(hyp.get("vfl_alpha", 0.75))
         self.vfl_gamma = float(hyp.get("vfl_gamma", 2.0))
+        self.nwd_weight = float(hyp.get("nwd_weight", 0.0))
+        if not (0.0 <= self.nwd_weight <= 1.0):
+            raise ValueError(f"nwd_weight 须在 [0, 1] 范围内，收到 {self.nwd_weight}")
+        self.nwd_c = float(hyp.get("nwd_c", 12.0))
         self.bce = nn.BCEWithLogitsLoss(reduction="none")
         self.assigner = TaskAlignedAssigner(
             topk=int(hyp.get("tal_topk", 10)),
@@ -63,6 +67,8 @@ class YOLOv8Loss(nn.Module):
             alpha=float(hyp.get("tal_alpha", 0.5)),
             beta=float(hyp.get("tal_beta", 6.0)),
             stride_val=float(self.stride[1]) if len(self.stride) > 1 else 2.0 * float(self.stride[0]),
+            nwd_weight=self.nwd_weight,
+            nwd_c=self.nwd_c,
         )
         self.dfl_loss = DFLoss(self.reg_max) if self.reg_max > 1 else None
         self.register_buffer("proj", torch.arange(self.reg_max, dtype=torch.float32))
@@ -73,8 +79,9 @@ class YOLOv8Loss(nn.Module):
             if self.cls_loss_type == "vfl"
             else "bce"
         )
+        box_desc = f"ciou+nwd(w={self.nwd_weight},C={self.nwd_c})" if self.nwd_weight > 0.0 else "ciou"
         return (
-            f"损失 box={self.box_gain:.4f} cls={self.cls_gain:.4f}({cls_desc}) dfl={self.dfl_gain:.4f} | "
+            f"损失 box={self.box_gain:.4f}({box_desc}) cls={self.cls_gain:.4f}({cls_desc}) dfl={self.dfl_gain:.4f} | "
             f"TAL topk={self.assigner.topk} α={self.assigner.alpha} β={self.assigner.beta} | reg_max={self.reg_max}"
         )
 
@@ -147,7 +154,13 @@ class YOLOv8Loss(nn.Module):
             weight = target_scores.sum(-1)[fg_mask].unsqueeze(-1)
             tgt_boxes = target_bboxes / stride_tensor
             iou = bbox_iou(pred_bboxes[fg_mask], tgt_boxes[fg_mask], xywh=False, CIoU=True)
-            loss[0] = ((1.0 - iou) * weight).sum() / target_scores_sum
+            if self.nwd_weight > 0.0:
+                pred_px = pred_bboxes * stride_tensor.unsqueeze(0)
+                nwd = bbox_nwd(pred_px[fg_mask], target_bboxes[fg_mask], xywh=False, constant=self.nwd_c)
+                box_sim = (1.0 - self.nwd_weight) * iou + self.nwd_weight * nwd
+            else:
+                box_sim = iou
+            loss[0] = ((1.0 - box_sim) * weight).sum() / target_scores_sum
 
             if self.dfl_loss is not None:
                 target_ltrb = bbox2dist(anchor_points, tgt_boxes, self.reg_max)
