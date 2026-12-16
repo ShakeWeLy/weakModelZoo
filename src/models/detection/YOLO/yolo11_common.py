@@ -399,6 +399,28 @@ class LocalContrastEnhance(nn.Module):
         return x + self.alpha * (contrast * self.spatial_gate(sp))
 
 
+class PostContrastEnhance(nn.Module):
+    """Channel-preserving post-fusion contrast refiner for semantically filtered P2 features."""
+
+    def __init__(self, c: int, init_alpha: float = 0.02) -> None:
+        super().__init__()
+        self.pool_s = nn.AvgPool2d(3, stride=1, padding=1)
+        self.pool_l = nn.AvgPool2d(5, stride=1, padding=2)
+        self.dw = nn.Conv2d(c, c, 3, padding=1, groups=c, bias=False)
+        self.spatial_gate = nn.Sequential(
+            nn.Conv2d(2, 1, 3, padding=1, bias=True),
+            nn.Sigmoid(),
+        )
+        self.alpha = nn.Parameter(torch.full((1, c, 1, 1), float(init_alpha)))
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        diff = 0.5 * ((x - self.pool_s(x)) + (x - self.pool_l(x)))
+        contrast = self.dw(diff)
+        abs_c = contrast.abs()
+        sp = torch.cat((abs_c.mean(1, keepdim=True), abs_c.amax(1, keepdim=True)), dim=1)
+        return x + self.alpha * (contrast * self.spatial_gate(sp))
+
+
 if __name__ == "__main__":
     x = torch.randn(1, 32, 32, 32)
     # ========================test Attention========================

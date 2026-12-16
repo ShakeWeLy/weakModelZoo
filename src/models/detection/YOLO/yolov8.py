@@ -137,8 +137,16 @@ class Neck(nn.Module):
 class TaskInteractBlock(nn.Module):
     """Lightweight box-to-cls interaction aligning localization edges with classification."""
 
-    def __init__(self, c_box: int, c_cls: int) -> None:
+    def __init__(
+        self,
+        c_box: int,
+        c_cls: int,
+        detach_box: bool = False,
+        use_channel_mod: bool = True,
+        init_gamma: float = 0.1,
+    ) -> None:
         super().__init__()
+        self.detach_box = bool(detach_box)
         self.box_to_cls = nn.Sequential(
             nn.Conv2d(c_box, c_cls, 1, bias=False),
             nn.BatchNorm2d(c_cls, eps=1e-3, momentum=0.03),
@@ -148,21 +156,41 @@ class TaskInteractBlock(nn.Module):
             nn.Conv2d(c_box, 1, 3, padding=1, bias=True),
             nn.Sigmoid(),
         )
-        hidden = max(16, (c_box + c_cls) // 4)
-        self.channel_mod = nn.Sequential(
-            nn.Conv2d(c_box + c_cls, hidden, 1, bias=True),
-            nn.SiLU(),
-            nn.Conv2d(hidden, c_cls, 1, bias=True),
-            nn.Sigmoid(),
-        )
-        self.gamma = nn.Parameter(torch.full((1, c_cls, 1, 1), 0.1))
+        if use_channel_mod:
+            hidden = max(16, (c_box + c_cls) // 4)
+            self.channel_mod: nn.Module | None = nn.Sequential(
+                nn.Conv2d(c_box + c_cls, hidden, 1, bias=True),
+                nn.SiLU(),
+                nn.Conv2d(hidden, c_cls, 1, bias=True),
+                nn.Sigmoid(),
+            )
+        else:
+            self.channel_mod = None
+        self.gamma = nn.Parameter(torch.full((1, c_cls, 1, 1), float(init_gamma)))
 
     def forward(self, f_box: torch.Tensor, f_cls: torch.Tensor) -> torch.Tensor:
-        gap = torch.cat((f_box, f_cls), dim=1).mean(dim=(2, 3), keepdim=True)
-        ch_w = self.channel_mod(gap)
-        sp_w = self.spatial_align(f_box)
-        box_hint = self.box_to_cls(f_box)
-        return f_cls * (0.5 + ch_w) + self.gamma * (box_hint * sp_w)
+        f_box_src = f_box.detach() if self.detach_box else f_box
+        sp_w = self.spatial_align(f_box_src)
+        box_hint = self.box_to_cls(f_box_src)
+        if self.channel_mod is not None:
+            gap = torch.cat((f_box_src, f_cls), dim=1).mean(dim=(2, 3), keepdim=True)
+            base = f_cls * (0.5 + self.channel_mod(gap))
+        else:
+            base = f_cls
+        return base + self.gamma * (box_hint * sp_w)
+
+
+def _normalize_task_interact_mode(task_interact: bool | str) -> str:
+    if isinstance(task_interact, bool):
+        return "v1" if task_interact else "none"
+    mode = str(task_interact).strip().lower()
+    if mode in ("false", "none", "off", "0", ""):
+        return "none"
+    if mode in ("true", "v1", "1"):
+        return "v1"
+    if mode in ("detach", "v2"):
+        return "detach"
+    raise ValueError(f"未知 task_interact 模式: {task_interact}（可选 False / True / 'v1' / 'detach' / 'v2'）")
 
 
 class Detect(nn.Module):
@@ -176,14 +204,15 @@ class Detect(nn.Module):
         reg_max: int = 16,
         dw_cls: bool = False,
         cls_min_ch: int | None = None,
-        task_interact: bool = False,
+        task_interact: bool | str = False,
     ) -> None:
         super().__init__()
         self.nc = nc
         self.nl = len(ch)
         self.reg_max = reg_max
         self.no = nc + reg_max * 4
-        self.task_interact = bool(task_interact)
+        self.task_interact_mode = _normalize_task_interact_mode(task_interact)
+        self.task_interact = self.task_interact_mode != "none"
         if len(strides) != self.nl:
             raise ValueError("ch / strides 尺度数需一致")
         if cls_min_ch is not None and int(cls_min_ch) <= 0:
@@ -208,9 +237,15 @@ class Detect(nn.Module):
             self.cv3 = nn.ModuleList(
                 nn.Sequential(Conv(x, c3, 3), Conv(c3, c3, 3), nn.Conv2d(c3, nc, 1)) for x in ch
             )
-        self.interact = (
-            nn.ModuleList(TaskInteractBlock(c2, c3) for _ in ch) if self.task_interact else None
-        )
+        if self.task_interact_mode == "detach":
+            self.interact: nn.ModuleList | None = nn.ModuleList(
+                TaskInteractBlock(c2, c3, detach_box=True, use_channel_mod=False, init_gamma=0.02)
+                for _ in ch
+            )
+        elif self.task_interact_mode == "v1":
+            self.interact = nn.ModuleList(TaskInteractBlock(c2, c3) for _ in ch)
+        else:
+            self.interact = None
         self.dfl = DFL(reg_max) if reg_max > 1 else nn.Identity()
         self._init_biases()
 
