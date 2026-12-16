@@ -13,7 +13,7 @@ from src.models.detection.YOLO.yolov8 import (
     _Scaler,
     make_divisible,
 )
-from src.models.detection.YOLO.yolo11_common import C2PSA, C3k2, SPDConv
+from src.models.detection.YOLO.yolo11_common import C2PSA, C3k2, LocalContrastEnhance, SPDConv
 
 HEAD_MODES = ("p345", "p34", "p3", "p23", "p2")
 HEAD_STRIDE_MAP: dict[str, tuple[int, ...]] = {
@@ -80,6 +80,7 @@ class YOLO11Neck(nn.Module):
         block_type: str = "std",
         head_mode: str = "p345",
         p2_ch: int | None = None,
+        p2_lce: bool = False,
     ) -> None:
         super().__init__()
         if head_mode not in HEAD_MODES:
@@ -91,6 +92,12 @@ class YOLO11Neck(nn.Module):
         self.reduce5 = Conv(ch5, c4, 1, 1)
         self.c3k2_p4 = C3k2(c4 + ch4, c4, s.n(2), shortcut=False, block_type=block_type)
         self.reduce4 = Conv(c4, c3, 1, 1)
+        if p2_lce:
+            if p2_ch is None:
+                raise ValueError("p2_lce=True 需要传入 Backbone 的 p2_ch")
+            self.p2_lce: LocalContrastEnhance | None = LocalContrastEnhance(p2_ch)
+        else:
+            self.p2_lce = None
         use_p2_to_p3 = p2_ch is not None and head_mode not in ("p2", "p23")
         if use_p2_to_p3:
             assert p2_ch is not None
@@ -134,6 +141,8 @@ class YOLO11Neck(nn.Module):
         else:
             p3, p4, p5 = feats
             p2 = None
+        if self.p2_lce is not None and p2 is not None:
+            p2 = self.p2_lce(p2)
         x5 = self.reduce5(p5)
         x4 = self.c3k2_p4(torch.cat((self.up(x5), p4), 1))
         x4_up = self.up(self.reduce4(x4))
@@ -176,6 +185,8 @@ class YOLO11(nn.Module):
         block_type: str = "std",
         head_mode: str = "p345",
         p2_to_p3: bool = False,
+        p2_lce: bool = False,
+        task_interact: bool = False,
         stage5_scale: float = 1.0,
         stage5_c3k: bool = True,
     ) -> None:
@@ -194,11 +205,13 @@ class YOLO11(nn.Module):
         self.block_type = block_type
         self.head_mode = head_mode
         self.p2_to_p3 = p2_to_p3
+        self.p2_lce = p2_lce
+        self.task_interact = task_interact
         self.stage5_scale = stage5_scale
         self.stage5_c3k = stage5_c3k
         if p2_to_p3 and head_mode in ("p2", "p23"):
             raise ValueError(f"head_mode={head_mode} 已直接包含 P2 特征融合与输出，无需再设 p2_to_p3=True")
-        need_p2 = p2_to_p3 or head_mode in ("p2", "p23")
+        need_p2 = p2_to_p3 or p2_lce or head_mode in ("p2", "p23")
         self.backbone = YOLO11Backbone(
             gw,
             gd,
@@ -216,6 +229,7 @@ class YOLO11(nn.Module):
             block_type=block_type,
             head_mode=head_mode,
             p2_ch=self.backbone.p2_channels if need_p2 else None,
+            p2_lce=p2_lce,
         )
         strides = HEAD_STRIDE_MAP[head_mode]
         self.detect = Detect(
@@ -225,6 +239,7 @@ class YOLO11(nn.Module):
             reg_max=reg_max,
             dw_cls=resolved_dw_cls,
             cls_min_ch=cls_min_ch,
+            task_interact=task_interact,
         )
 
     @property

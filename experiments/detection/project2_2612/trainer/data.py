@@ -62,6 +62,35 @@ def letterbox(img: np.ndarray, labels: np.ndarray, size: int, fill: int = 114) -
     return canvas, labels
 
 
+def augment_hsv(img: np.ndarray, hgain: float = 0.0, sgain: float = 0.0, vgain: float = 0.0) -> np.ndarray:
+    """Ultralytics 风格 HSV 光度抖动，覆盖低对比度/夜幕明暗变化。"""
+    if hgain <= 0 and sgain <= 0 and vgain <= 0:
+        return img
+    r = np.random.uniform(-1, 1, 3) * np.array([hgain, sgain, vgain]) + 1.0
+    hue, sat, val = cv2.split(cv2.cvtColor(img, cv2.COLOR_BGR2HSV))
+    x = np.arange(0, 256, dtype=r.dtype)
+    lut_hue = ((x * r[0]) % 180).astype(img.dtype)
+    lut_sat = np.clip(x * r[1], 0, 255).astype(img.dtype)
+    lut_val = np.clip(x * r[2], 0, 255).astype(img.dtype)
+    hsv = cv2.merge((cv2.LUT(hue, lut_hue), cv2.LUT(sat, lut_sat), cv2.LUT(val, lut_val)))
+    return cv2.cvtColor(hsv, cv2.COLOR_HSV2BGR)
+
+
+def augment_motion_blur(img: np.ndarray, max_kernel: int = 5) -> np.ndarray:
+    """随机方向线性运动模糊，模拟高速横飞无人机的拖影退化（不改变 GT 框）。"""
+    k = int(random.choice([k for k in range(3, max(3, int(max_kernel)) + 1, 2)]))
+    kernel = np.zeros((k, k), dtype=np.float32)
+    angle_deg = random.uniform(0.0, 180.0)
+    center = (k - 1) / 2.0
+    kernel[int(round(center)), :] = 1.0
+    rot = cv2.getRotationMatrix2D((center, center), angle_deg, 1.0)
+    kernel = cv2.warpAffine(kernel, rot, (k, k))
+    s = float(kernel.sum())
+    if s > 0:
+        kernel /= s
+    return cv2.filter2D(img, -1, kernel)
+
+
 class YoloDetDataset(Dataset):
     def __init__(
         self,
@@ -72,6 +101,11 @@ class YoloDetDataset(Dataset):
         train: bool,
         mosaic_prob: float = 0.0,
         fliplr: float = 0.0,
+        hsv_h: float = 0.0,
+        hsv_s: float = 0.0,
+        hsv_v: float = 0.0,
+        motion_blur_prob: float = 0.0,
+        motion_blur_max_k: int = 5,
     ) -> None:
         self.img_dir = Path(img_dir)
         self.label_dir = Path(label_dir)
@@ -84,6 +118,11 @@ class YoloDetDataset(Dataset):
         self.train = train
         self.mosaic_prob = mosaic_prob if train else 0.0
         self.fliplr = fliplr if train else 0.0
+        self.hsv_h = hsv_h if train else 0.0
+        self.hsv_s = hsv_s if train else 0.0
+        self.hsv_v = hsv_v if train else 0.0
+        self.motion_blur_prob = motion_blur_prob if train else 0.0
+        self.motion_blur_max_k = int(motion_blur_max_k)
 
     def __len__(self) -> int:
         return len(self.paths)
@@ -105,6 +144,10 @@ class YoloDetDataset(Dataset):
             img, raw_labels = self._load(index)
             img, labels = letterbox(img, raw_labels, size)
 
+        if self.hsv_h > 0 or self.hsv_s > 0 or self.hsv_v > 0:
+            img = augment_hsv(img, self.hsv_h, self.hsv_s, self.hsv_v)
+        if self.motion_blur_prob > 0 and random.random() < self.motion_blur_prob:
+            img = augment_motion_blur(img, self.motion_blur_max_k)
         if self.fliplr > 0 and random.random() < self.fliplr:
             img = img[:, ::-1].copy()
             if len(labels):

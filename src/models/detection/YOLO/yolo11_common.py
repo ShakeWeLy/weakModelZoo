@@ -371,6 +371,34 @@ class C2PSA(nn.Module):
         return self.cv2(x)
 
 
+class LocalContrastEnhance(nn.Module):
+    """Multi-scale center-surround local contrast enhancer for weak tiny targets."""
+
+    def __init__(self, c: int) -> None:
+        super().__init__()
+        self.pool_s = nn.AvgPool2d(3, stride=1, padding=1)
+        self.pool_l = nn.AvgPool2d(5, stride=1, padding=2)
+        self.mix = nn.Sequential(
+            nn.Conv2d(c * 2, c * 2, 3, padding=1, groups=c * 2, bias=False),
+            nn.Conv2d(c * 2, c, 1, bias=False),
+            nn.BatchNorm2d(c, eps=1e-3, momentum=0.03),
+            nn.SiLU(),
+        )
+        self.spatial_gate = nn.Sequential(
+            nn.Conv2d(2, 1, 5, padding=2, bias=True),
+            nn.Sigmoid(),
+        )
+        self.alpha = nn.Parameter(torch.full((1, c, 1, 1), 0.1))
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        diff_s = x - self.pool_s(x)
+        diff_l = x - self.pool_l(x)
+        contrast = self.mix(torch.cat((diff_s, diff_l), dim=1))
+        abs_c = contrast.abs()
+        sp = torch.cat((abs_c.mean(1, keepdim=True), abs_c.amax(1, keepdim=True)), dim=1)
+        return x + self.alpha * (contrast * self.spatial_gate(sp))
+
+
 if __name__ == "__main__":
     x = torch.randn(1, 32, 32, 32)
     # ========================test Attention========================

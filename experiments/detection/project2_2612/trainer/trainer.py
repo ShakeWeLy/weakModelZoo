@@ -77,6 +77,11 @@ class Trainer:
         augment = bool(ds.get("augment", False))
         mosaic_prob = float(ds.get("mosaic_prob", 0.0)) if augment else 0.0
         fliplr = float(ds.get("fliplr", 0.0)) if augment else 0.0
+        hsv_h = float(ds.get("hsv_h", 0.0)) if augment else 0.0
+        hsv_s = float(ds.get("hsv_s", 0.0)) if augment else 0.0
+        hsv_v = float(ds.get("hsv_v", 0.0)) if augment else 0.0
+        motion_blur_prob = float(ds.get("motion_blur_prob", 0.0)) if augment else 0.0
+        motion_blur_max_k = int(ds.get("motion_blur_max_k", 5))
         self.close_mosaic = int(ds.get("close_mosaic", 0))
         if self.close_mosaic < 0:
             raise ValueError(f"dataset.close_mosaic 不能为负数，当前 {self.close_mosaic}")
@@ -90,6 +95,8 @@ class Trainer:
         self.train_set = YoloDetDataset(
             data_dir / "images" / "train", data_dir / "labels" / "train", self.img_size,
             train=True, mosaic_prob=mosaic_prob, fliplr=fliplr,
+            hsv_h=hsv_h, hsv_s=hsv_s, hsv_v=hsv_v,
+            motion_blur_prob=motion_blur_prob, motion_blur_max_k=motion_blur_max_k,
         )
         self.val_set = YoloDetDataset(
             data_dir / "images" / "val", data_dir / "labels" / "val", self.img_size, train=False,
@@ -219,9 +226,17 @@ class Trainer:
         log.info(f"优化器 {self.hp.get('optimizer')} lr={self.hp['learning_rate']} "
                  f"momentum={self.hp.get('momentum')} wd={self.hp.get('weight_decay')} | "
                  f"调度 {self.hp.get('lr_scheduler')} | epochs={self.num_epochs} | warmup={self.nw}steps")
+        aug_extras = ""
+        if augment:
+            hsv_vals = (float(ds.get("hsv_h", 0.0)), float(ds.get("hsv_s", 0.0)), float(ds.get("hsv_v", 0.0)))
+            if any(v > 0 for v in hsv_vals):
+                aug_extras += f", hsv=({hsv_vals[0]:g},{hsv_vals[1]:g},{hsv_vals[2]:g})"
+            mb_p = float(ds.get("motion_blur_prob", 0.0))
+            if mb_p > 0:
+                aug_extras += f", motion_blur={mb_p:g}(k<={int(ds.get('motion_blur_max_k', 5))})"
         log.info(f"开关 | AMP={_on_off(self.use_amp)} | EMA={_on_off(self.use_ema)}{ema_desc} | "
                  f"数据增强={_on_off(augment)} "
-                 f"({mosaic_desc}, fliplr={ds.get('fliplr')}) | "
+                 f"({mosaic_desc}, fliplr={ds.get('fliplr')}{aug_extras}) | "
                  f"梯度裁剪={_on_off(self.grad_clip > 0)}{clip_desc} | "
                  f"验证={val_desc} | "
                  f"早停={_on_off(self.early_stopping)}"

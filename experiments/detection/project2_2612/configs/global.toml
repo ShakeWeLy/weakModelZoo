@@ -15,6 +15,11 @@ augment = true
 mosaic_prob = 1.0
 close_mosaic = 10                # 对齐 Ultralytics 官方：最后 N 个 epoch 关闭 Mosaic（0 表示全程开启）
 fliplr = 0.5
+hsv_h = 0.0                      # HSV 色调抖动幅度（0 关闭）
+hsv_s = 0.0                      # HSV 饱和度抖动幅度（0 关闭）
+hsv_v = 0.0                      # HSV 明度抖动幅度（0 关闭）
+motion_blur_prob = 0.0           # 随机方向运动模糊概率（0 关闭）
+motion_blur_max_k = 5            # 运动模糊最大核尺寸（奇数）
 
 [hyperparameters]
 optimizer = "sgd"

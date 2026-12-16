@@ -130,6 +130,7 @@ STATIC_SUBMODULE_SPECS_AFTER_C2PSA: tuple[tuple[str, str, str, str], ...] = (
     ("Neck/c3k2_p4.m.0 (Bottleneck)", "neck.c3k2_p4.m.0", "block", "neck.c3k2_p4"),
     ("Neck/c3k2_p4.cv2", "neck.c3k2_p4.cv2", "leaf", "neck.c3k2_p4"),
     ("Neck/reduce4", "neck.reduce4", "substage", "neck"),
+    ("Neck/p2_lce (LocalContrast)", "neck.p2_lce", "substage", "neck"),
     ("Neck/p2_to_p3 (SPDConv)", "neck.p2_to_p3", "substage", "neck"),
     ("Neck/p2_to_p3.conv", "neck.p2_to_p3.conv", "leaf", "neck.p2_to_p3"),
     ("Neck/c3k2_p3", "neck.c3k2_p3", "substage", "neck"),
@@ -159,6 +160,7 @@ STATIC_SUBMODULE_SPECS_AFTER_C2PSA: tuple[tuple[str, str, str, str], ...] = (
     # ---- Detect Head (Task-Aligned DFL) ----
     ("Detect/cv2 (Box branch all scales)", "detect.cv2", "substage", "detect"),
     ("Detect/cv3 (Cls branch all scales)", "detect.cv3", "substage", "detect"),
+    ("Detect/interact (TaskInteract)", "detect.interact", "substage", "detect"),
     ("Detect/dfl", "detect.dfl", "substage", "detect"),
 )
 
@@ -212,6 +214,10 @@ def _detect_branch_specs(model: nn.Module, modules: dict[str, nn.Module]) -> lis
                 specs.append((f"Detect/cv3.{idx}.{layer_idx} (Conv3x3)", l_path, "leaf", b_path))
         if f"{b_path}.2" in modules:
             specs.append((f"Detect/cv3.{idx}.2 (Conv1x1)", f"{b_path}.2", "leaf", b_path))
+    for idx, scale in enumerate(scale_labels):
+        i_path = f"detect.interact.{idx}"
+        if i_path in modules:
+            specs.append((f"Detect/interact.{idx} (TaskInteract {scale})", i_path, "block", "detect.interact"))
     return [item for item in specs if item[1] in modules]
 
 
@@ -446,7 +452,7 @@ def analyze(args: argparse.Namespace) -> Path:
                 for _, sub_name, _, sub_parent in target_specs
                 if sub_parent == module_name and len(captured_inputs[sub_name]) > 0
             ]
-            if isinstance(mod, nn.ModuleList) and child_mods_and_inputs:
+            if isinstance(mod, (nn.ModuleList, nn.Sequential)) and child_mods_and_inputs:
                 class _ModuleListReplay(nn.Module):
                     def __init__(self, target_ml: nn.Module, items: list[tuple[nn.Module, list[tuple[Any, ...]]]]) -> None:
                         super().__init__()

@@ -1,0 +1,46 @@
+# YOLO11s (official + P2 + Lite5 + cls2.0+NWD + HSV+MotionBlur) | seed=42。
+
+[experiments]
+name = "{date}_001_YOLO11s_official_p2_lite5_clsgain_nwd_aug_seed42_V1"
+description = "{date} | YOLO11s (official + P2 + Lite5 + cls2.0+NWD + HSV+MotionBlur) | seed=42 | Det_Fly | 100 epochs"
+
+[dataset]
+hsv_h = 0.015
+hsv_s = 0.4
+hsv_v = 0.4
+motion_blur_prob = 0.15
+motion_blur_max_k = 5
+
+[model]
+arch = "yolo11"
+display_name = "YOLO11_official_p2_lite5_clsgain_nwd_aug"
+
+[model.params]
+variant = "s"
+reg_max = 16
+official = true
+head_mode = "p2"
+stage5_scale = 0.5
+stage5_c3k = false
+
+[loss]
+cls = 2.0
+cls_loss = "bce"
+nwd_weight = 0.5
+nwd_c = 12.0
+
+[hyperparameters]
+optimizer = "sgd"
+learning_rate = 0.01
+momentum = 0.937
+weight_decay = 0.0005
+num_epochs = 100
+lr_scheduler = "linear"
+lr_final_factor = 0.01
+warmup_epochs = 3.0
+warmup_bias_lr = 0.1
+warmup_momentum = 0.8
+
+[train]
+seed = 42
+amp = false
