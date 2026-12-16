@@ -24,10 +24,14 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 import numpy as np
 import torch
+import torch.nn.functional as F
 from torch.utils.data import DataLoader
 from torchvision.ops import box_iou
 
 PROJECT_DIR = Path(__file__).resolve().parent
+ROOT = PROJECT_DIR.parents[2]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 if str(PROJECT_DIR) not in sys.path:
     sys.path.insert(0, str(PROJECT_DIR))
 
@@ -39,6 +43,7 @@ from analyze_heads import (  # noqa: E402
     _maybe_adapt_legacy_c2psa,
     _resolve_data_dir,
 )
+from src.analysis.features import spatial_statistics  # noqa: E402
 from src.models.detection.YOLO.box import xywh2xyxy  # noqa: E402
 from src.models.detection.YOLO.postprocess import non_max_suppression  # noqa: E402
 from src.models.detection.YOLO.yolo11_common import fuse_repconv  # noqa: E402
@@ -76,6 +81,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--device", default=None)
     parser.add_argument("--crop-size", type=int, default=128, help="拼图每个 FN 样例裁剪窗口边长（像素）")
     parser.add_argument("--max-gallery-per-cause", type=int, default=16, help="每种死因最多导出多少张样例到拼图（0 关闭）")
+    parser.add_argument("--no-heatmaps", action="store_true", help="跳过 FN 样本局部 P2 特征能量与分类响应三联热图导出")
     parser.add_argument("--fuse", action="store_true", help="若模型含 RepConv，推理前先融合为单分支")
     parser.add_argument("--output-dir", type=Path, default=None)
     return parser.parse_args()
@@ -212,6 +218,114 @@ def _extract_fn_patch(
     return patch.copy(), px1, py1
 
 
+def _extract_scalar_patch(
+    full_map: np.ndarray,
+    px1: int,
+    py1: int,
+    crop_size: int,
+) -> np.ndarray:
+    """Slice a scalar feature/score heatmap at exact pixel patch coords."""
+    h_img, w_img = full_map.shape[:2]
+    patch = full_map[py1:min(h_img, py1 + crop_size), px1:min(w_img, px1 + crop_size)]
+    if patch.shape[0] != crop_size or patch.shape[1] != crop_size:
+        patch = cv2.copyMakeBorder(
+            patch,
+            0,
+            max(0, crop_size - patch.shape[0]),
+            0,
+            max(0, crop_size - patch.shape[1]),
+            cv2.BORDER_CONSTANT,
+            value=0.0,
+        )
+    return patch.copy()
+
+
+def _build_fn_spatial_maps(
+    raw: dict[str, Any],
+    batch_indices: Sequence[int],
+    img_size: int,
+) -> dict[int, tuple[np.ndarray, np.ndarray]]:
+    """Compute highest-res feature RMS energy map & multi-head max cls prob map for FN images."""
+    feats: list[torch.Tensor] | None = raw.get("feats")
+    scores: torch.Tensor | None = raw.get("scores")
+    if not feats or scores is None or not batch_indices:
+        return {}
+
+    idx_t = torch.tensor(list(batch_indices), device=scores.device, dtype=torch.long)
+    fine_feat = feats[0][idx_t].float()
+    h0, w0 = fine_feat.shape[-2:]
+    feat_energy = spatial_statistics(fine_feat)["energy_map"]  # (K, H0, W0)
+
+    head_sizes = [f.shape[-2] * f.shape[-1] for f in feats]
+    probs_max_cls = scores[idx_t].float().sigmoid().amax(dim=1)  # (K, sum(H*W))
+    prob_splits = torch.split(probs_max_cls, head_sizes, dim=-1)
+    cls_map = None
+    for feat_tensor, flat_prob in zip(feats, prob_splits):
+        hk, wk = feat_tensor.shape[-2:]
+        grid = flat_prob.view(-1, 1, hk, wk)
+        if (hk, wk) != (h0, w0):
+            grid = F.interpolate(grid, size=(h0, w0), mode="bilinear", align_corners=False)
+        grid = grid.squeeze(1)
+        cls_map = grid if cls_map is None else torch.maximum(cls_map, grid)
+
+    assert cls_map is not None
+    feat_np = feat_energy.detach().cpu().numpy()
+    cls_np = cls_map.detach().cpu().numpy()
+    out: dict[int, tuple[np.ndarray, np.ndarray]] = {}
+    for pos, bi in enumerate(batch_indices):
+        f_full = cv2.resize(feat_np[pos], (img_size, img_size), interpolation=cv2.INTER_LINEAR)
+        c_full = cv2.resize(cls_np[pos], (img_size, img_size), interpolation=cv2.INTER_LINEAR)
+        out[bi] = (f_full, c_full)
+    return out
+
+
+def _gt_local_stats(
+    feat_patch: np.ndarray,
+    cls_patch: np.ndarray,
+    gt_xyxy: Sequence[float],
+    px1: int,
+    py1: int,
+    crop_size: int,
+) -> tuple[float, float]:
+    """Return GT-box P2 energy ratio over patch median and GT-box peak cls probability."""
+    gx1 = max(0, min(crop_size - 1, int(math.floor(gt_xyxy[0] - px1)) - 1))
+    gy1 = max(0, min(crop_size - 1, int(math.floor(gt_xyxy[1] - py1)) - 1))
+    gx2 = max(gx1 + 1, min(crop_size, int(math.ceil(gt_xyxy[2] - px1)) + 1))
+    gy2 = max(gy1 + 1, min(crop_size, int(math.ceil(gt_xyxy[3] - py1)) + 1))
+    gt_feat_peak = float(feat_patch[gy1:gy2, gx1:gx2].max())
+    bg_med = float(np.median(feat_patch))
+    feat_ratio = gt_feat_peak / max(bg_med, 1e-6)
+    cls_gt_peak = float(cls_patch[gy1:gy2, gx1:gx2].max())
+    return feat_ratio, cls_gt_peak
+
+
+def _render_heatmap_panel(
+    rgb_zoom: np.ndarray,
+    scalar_patch: np.ndarray,
+    *,
+    tile_size: int,
+    lo: float | None = None,
+    hi: float | None = None,
+    tag: str,
+    gt_rect: tuple[int, int, int, int],
+) -> np.ndarray:
+    heat = np.asarray(scalar_patch, dtype=np.float32)
+    v_lo = float(np.percentile(heat, 1.0)) if lo is None else float(lo)
+    v_hi = float(np.percentile(heat, 99.5)) if hi is None else float(hi)
+    if v_hi - v_lo > 1e-8:
+        norm = np.clip((heat - v_lo) / (v_hi - v_lo), 0.0, 1.0)
+    else:
+        norm = np.zeros_like(heat)
+    heat_u8 = (norm * 255.0).astype(np.uint8)
+    heat_bgr = cv2.applyColorMap(heat_u8, cv2.COLORMAP_JET)
+    heat_bgr = cv2.resize(heat_bgr, (tile_size, tile_size), interpolation=cv2.INTER_LINEAR)
+    overlay = cv2.addWeighted(rgb_zoom, 0.45, heat_bgr, 0.55, 0.0)
+    gx1, gy1, gx2, gy2 = gt_rect
+    cv2.rectangle(overlay, (gx1, gy1), (gx2, gy2), (245, 245, 245), 1)
+    cv2.putText(overlay, tag, (5, 16), cv2.FONT_HERSHEY_SIMPLEX, 0.42, (255, 255, 255), 1, cv2.LINE_AA)
+    return overlay
+
+
 def _render_fn_tile(
     rec: dict[str, Any],
     *,
@@ -246,6 +360,96 @@ def _render_fn_tile(
     cv2.putText(header, line1, (4, 13), cv2.FONT_HERSHEY_SIMPLEX, 0.42, (235, 235, 235), 1, cv2.LINE_AA)
     cv2.putText(header, line2, (4, 29), cv2.FONT_HERSHEY_SIMPLEX, 0.40, (120, 220, 255), 1, cv2.LINE_AA)
     return np.vstack((header, zoom))
+
+
+def _render_fn_heatmap_tile(
+    rec: dict[str, Any],
+    *,
+    crop_size: int,
+    conf_thres: float,
+    panel_size: int = 192,
+) -> np.ndarray | None:
+    if rec.get("patch") is None or rec.get("feat_patch") is None or rec.get("cls_patch") is None:
+        return None
+    patch, px1, py1 = rec["patch"], rec["patch_x1"], rec["patch_y1"]
+    x1, y1, x2, y2 = rec["gt_xyxy"]
+    scale_x = panel_size / crop_size
+    scale_y = panel_size / crop_size
+    gx1 = int(round((x1 - px1) * scale_x))
+    gy1 = int(round((y1 - py1) * scale_y))
+    gx2 = int(round((x2 - px1) * scale_x))
+    gy2 = int(round((y2 - py1) * scale_y))
+
+    bg_zoom = cv2.resize(patch, (panel_size, panel_size), interpolation=cv2.INTER_NEAREST)
+    orig_panel = bg_zoom.copy()
+    cv2.rectangle(orig_panel, (gx1, gy1), (gx2, gy2), (0, 220, 0), 2)
+    if rec["cand_box"] is not None and rec["cand_iou"] >= 0.05:
+        cx1, cy1, cx2, cy2 = rec["cand_box"]
+        cv2.rectangle(
+            orig_panel,
+            (int(round((cx1 - px1) * scale_x)), int(round((cy1 - py1) * scale_y))),
+            (int(round((cx2 - px1) * scale_x)), int(round((cy2 - py1) * scale_y))),
+            (255, 200, 0),
+            1,
+        )
+    cv2.putText(orig_panel, "Orig + GT/Pred", (5, 16), cv2.FONT_HERSHEY_SIMPLEX, 0.42, (255, 255, 255), 1, cv2.LINE_AA)
+
+    feat_patch = rec["feat_patch"]
+    cls_patch = rec["cls_patch"]
+    feat_panel = _render_heatmap_panel(
+        bg_zoom,
+        feat_patch,
+        tile_size=panel_size,
+        tag=f"P2 Feat r={rec['feat_gt_ratio']:.2f}x",
+        gt_rect=(gx1, gy1, gx2, gy2),
+    )
+    cls_panel = _render_heatmap_panel(
+        bg_zoom,
+        cls_patch,
+        tile_size=panel_size,
+        lo=0.0,
+        hi=max(float(conf_thres), 1e-4),
+        tag=f"Cls [0,{conf_thres:.2f}] gt={rec['cls_gt_peak']:.3f}",
+        gt_rect=(gx1, gy1, gx2, gy2),
+    )
+
+    sep = np.full((panel_size, 2, 3), 48, dtype=np.uint8)
+    body = np.hstack((orig_panel, sep, feat_panel, sep, cls_panel))
+    header = np.full((34, body.shape[1], 3), 24, dtype=np.uint8)
+    line1 = f"{rec['stem']} | {rec['gt_w']:.0f}x{rec['gt_h']:.0f}px | {rec['cause']} (c={rec['cand_conf']:.3f}, iou={rec['cand_iou']:.2f})"
+    line2 = (
+        f"feat gt_ratio={rec['feat_gt_ratio']:.2f}x (patch_max={feat_patch.max():.2f}) | "
+        f"cls gt_peak={rec['cls_gt_peak']:.3f} (patch_max={cls_patch.max():.3f})"
+    )
+    cv2.putText(header, line1, (6, 13), cv2.FONT_HERSHEY_SIMPLEX, 0.42, (235, 235, 235), 1, cv2.LINE_AA)
+    cv2.putText(header, line2, (6, 29), cv2.FONT_HERSHEY_SIMPLEX, 0.40, (120, 220, 255), 1, cv2.LINE_AA)
+    return np.vstack((header, body))
+
+
+def _save_heatmap_gallery(
+    records: Sequence[dict[str, Any]],
+    save_path: Path,
+    *,
+    crop_size: int,
+    conf_thres: float,
+    cols: int = 2,
+) -> Path | None:
+    tiles = [
+        t
+        for rec in records
+        if (t := _render_fn_heatmap_tile(rec, crop_size=crop_size, conf_thres=conf_thres)) is not None
+    ]
+    if not tiles:
+        return None
+    th, tw = tiles[0].shape[:2]
+    rows = math.ceil(len(tiles) / cols)
+    grid = np.full((rows * th, cols * tw + (cols - 1) * 4, 3), 36, dtype=np.uint8)
+    for idx, tile in enumerate(tiles):
+        r, c = divmod(idx, cols)
+        x0 = c * (tw + 4)
+        grid[r * th:(r + 1) * th, x0:x0 + tw] = tile
+    cv2.imwrite(str(save_path), grid)
+    return save_path
 
 
 def _save_gallery(
@@ -358,17 +562,19 @@ def analyze(args: argparse.Namespace) -> Path:
     total_tp = 0
     low_eval_max_det = max(args.max_det, 1000)
 
+    want_heatmaps = (not bool(getattr(args, "no_heatmaps", False))) and args.max_gallery_per_cause > 0
     cursor = 0
     with torch.inference_mode():
         for imgs, targets in loader:
             imgs_dev = imgs.to(device, non_blocking=True).float() / 255.0
             targets_dev = targets.to(device)
-            pred, _ = model(imgs_dev)
+            pred, raw = model(imgs_dev)
             pred_f = pred.float()
 
             high_dets = non_max_suppression(pred_f, conf_thres=args.conf, iou_thres=args.iou, max_det=args.max_det)
             low_dets = non_max_suppression(pred_f, conf_thres=args.low_conf, iou_thres=args.iou, max_det=low_eval_max_det)
 
+            batch_fn_entries: list[tuple[int, Path, str, str, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, list[int]]] = []
             for bi in range(imgs.shape[0]):
                 ds_idx = cursor
                 cursor += 1
@@ -387,9 +593,19 @@ def analyze(args: argparse.Namespace) -> Path:
                 total_tp += int((m_det >= 0).sum())
 
                 fn_indices = np.where(m_det == -1)[0].tolist()
-                if not fn_indices:
-                    continue
+                if fn_indices:
+                    batch_fn_entries.append((bi, img_path, stem, seq, gt_cls, gt_xyxy, det_h, det_l, fn_indices))
 
+            if not batch_fn_entries:
+                continue
+
+            spatial_maps = (
+                _build_fn_spatial_maps(raw, [e[0] for e in batch_fn_entries], img_size)
+                if want_heatmaps
+                else {}
+            )
+
+            for bi, img_path, stem, seq, gt_cls, gt_xyxy, det_h, det_l, fn_indices in batch_fn_entries:
                 raw_xyxy = xywh2xyxy(pred_f[bi, :, :4])
                 raw_scores = pred_f[bi, :, 5:] * pred_f[bi, :, 4:5]
                 sides = _equiv_sides(gt_xyxy).cpu().numpy()
@@ -399,6 +615,7 @@ def analyze(args: argparse.Namespace) -> Path:
                 if args.max_gallery_per_cause > 0:
                     rgb = imgs[bi].permute(1, 2, 0).numpy()
                     bgr_letterbox = cv2.cvtColor(np.ascontiguousarray(rgb), cv2.COLOR_RGB2BGR)
+                feat_full, cls_full = spatial_maps.get(bi, (None, None))
 
                 for gi in fn_indices:
                     g_box = gt_xyxy[gi]
@@ -412,6 +629,21 @@ def analyze(args: argparse.Namespace) -> Path:
                         _extract_fn_patch(bgr_letterbox, gt_list, args.crop_size)
                         if bgr_letterbox is not None
                         else (None, 0, 0)
+                    )
+                    feat_patch = (
+                        _extract_scalar_patch(feat_full, px1, py1, args.crop_size)
+                        if feat_full is not None
+                        else None
+                    )
+                    cls_patch = (
+                        _extract_scalar_patch(cls_full, px1, py1, args.crop_size)
+                        if cls_full is not None
+                        else None
+                    )
+                    feat_gt_ratio, cls_gt_peak = (
+                        _gt_local_stats(feat_patch, cls_patch, gt_list, px1, py1, args.crop_size)
+                        if feat_patch is not None and cls_patch is not None
+                        else (None, None)
                     )
 
                     diag = _classify_fn_gt(
@@ -433,6 +665,10 @@ def analyze(args: argparse.Namespace) -> Path:
                         "patch": patch,
                         "patch_x1": px1,
                         "patch_y1": py1,
+                        "feat_patch": feat_patch,
+                        "cls_patch": cls_patch,
+                        "feat_gt_ratio": feat_gt_ratio,
+                        "cls_gt_peak": cls_gt_peak,
                         "gt_xyxy": gt_list,
                         "gt_w": gw,
                         "gt_h": gh,
@@ -472,7 +708,7 @@ def analyze(args: argparse.Namespace) -> Path:
 
     case_fields = [
         "image", "seq", "scale_bucket", "gt_w", "gt_h", "equiv_side", "cause",
-        "cand_conf", "cand_iou", "high_max_iou", "high_best_conf",
+        "cand_conf", "cand_iou", "feat_gt_ratio", "cls_gt_peak", "high_max_iou", "high_best_conf",
         "low_max_iou", "low_best_hit_conf", "raw_max_iou", "raw_best_iou_conf", "raw_max_iou_at_conf",
     ]
     with (out_dir / "fn_cases.csv").open("w", newline="", encoding="utf-8-sig") as f:
@@ -484,6 +720,7 @@ def analyze(args: argparse.Namespace) -> Path:
     _plot_fn_summary(cause_counts, scale_cause_counts, cls_low_confs, out_dir / "fn_cause_chart.png")
 
     galleries: dict[str, str] = {}
+    heatmap_galleries: dict[str, str] = {}
     if args.max_gallery_per_cause > 0:
         for ck in CAUSE_KEYS:
             subset = [r for r in fn_records if r["cause"] == ck]
@@ -493,6 +730,15 @@ def analyze(args: argparse.Namespace) -> Path:
             saved = _save_gallery(chosen, out_dir / f"fn_gallery_{ck}.png", crop_size=args.crop_size)
             if saved is not None:
                 galleries[ck] = str(saved)
+            if want_heatmaps:
+                saved_hm = _save_heatmap_gallery(
+                    chosen,
+                    out_dir / f"fn_heatmap_{ck}.png",
+                    crop_size=args.crop_size,
+                    conf_thres=args.conf,
+                )
+                if saved_hm is not None:
+                    heatmap_galleries[ck] = str(saved_hm)
 
         # Combined overview gallery: proportional sample across non-empty causes
         combined: list[dict[str, Any]] = []
@@ -502,6 +748,15 @@ def analyze(args: argparse.Namespace) -> Path:
         saved_all = _save_gallery(combined[:24], out_dir / "fn_gallery_overview.png", crop_size=args.crop_size)
         if saved_all is not None:
             galleries["overview"] = str(saved_all)
+        if want_heatmaps:
+            saved_hm_all = _save_heatmap_gallery(
+                combined[:16],
+                out_dir / "fn_heatmap_overview.png",
+                crop_size=args.crop_size,
+                conf_thres=args.conf,
+            )
+            if saved_hm_all is not None:
+                heatmap_galleries["overview"] = str(saved_hm_all)
 
     seq_rows = [
         {
@@ -530,6 +785,7 @@ def analyze(args: argparse.Namespace) -> Path:
         "cls_low_conf_bins": cls_low_bins,
         "seq_fn_summary": seq_rows,
         "galleries": galleries,
+        "heatmap_galleries": heatmap_galleries,
     }
     with (out_dir / "fn_summary.json").open("w", encoding="utf-8") as f:
         json.dump(summary, f, indent=2, ensure_ascii=False)
@@ -565,6 +821,7 @@ def analyze_run(
     num_workers: int = 0,
     crop_size: int = 128,
     max_gallery_per_cause: int = 16,
+    heatmaps: bool = True,
     fuse: bool = True,
 ) -> Path:
     """Convenience entry point used by ``train.py``."""
@@ -587,6 +844,7 @@ def analyze_run(
         device=str(device) if device is not None else None,
         crop_size=crop_size,
         max_gallery_per_cause=max_gallery_per_cause,
+        no_heatmaps=not heatmaps,
         fuse=fuse,
         output_dir=None,
     ))
