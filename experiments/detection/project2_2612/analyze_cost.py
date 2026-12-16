@@ -143,6 +143,7 @@ STATIC_SUBMODULE_SPECS_AFTER_C2PSA: tuple[tuple[str, str, str, str], ...] = (
     ("Neck/c3k2_p2.cv1", "neck.c3k2_p2.cv1", "leaf", "neck.c3k2_p2"),
     ("Neck/c3k2_p2.m.0 (Bottleneck)", "neck.c3k2_p2.m.0", "block", "neck.c3k2_p2"),
     ("Neck/c3k2_p2.cv2", "neck.c3k2_p2.cv2", "leaf", "neck.c3k2_p2"),
+    ("Neck/p2_sam (SAM)", "neck.p2_sam", "substage", "neck"),
     ("Neck/down2", "neck.down2", "substage", "neck"),
     ("Neck/c3k2_n3", "neck.c3k2_n3", "substage", "neck"),
     ("Neck/c3k2_n3.cv1", "neck.c3k2_n3.cv1", "leaf", "neck.c3k2_n3"),
