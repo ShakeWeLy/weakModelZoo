@@ -138,6 +138,7 @@ STATIC_SUBMODULE_SPECS_AFTER_C2PSA: tuple[tuple[str, str, str, str], ...] = (
     ("Neck/c3k2_p3.m.0 (Bottleneck)", "neck.c3k2_p3.m.0", "block", "neck.c3k2_p3"),
     ("Neck/c3k2_p3.cv2", "neck.c3k2_p3.cv2", "leaf", "neck.c3k2_p3"),
     ("Neck/reduce3", "neck.reduce3", "substage", "neck"),
+    ("Neck/p2_sem_gate (SemanticGate)", "neck.p2_sem_gate", "substage", "neck"),
     ("Neck/c3k2_p2", "neck.c3k2_p2", "substage", "neck"),
     ("Neck/c3k2_p2.cv1", "neck.c3k2_p2.cv1", "leaf", "neck.c3k2_p2"),
     ("Neck/c3k2_p2.m.0 (Bottleneck)", "neck.c3k2_p2.m.0", "block", "neck.c3k2_p2"),
@@ -205,9 +206,11 @@ def _detect_branch_specs(model: nn.Module, modules: dict[str, nn.Module]) -> lis
         for layer_idx in (0, 1):
             l_path = f"{b_path}.{layer_idx}"
             if f"{l_path}.0" in modules and f"{l_path}.1" in modules:
+                leaf0_type = type(modules[f"{l_path}.0"]).__name__
+                is_ms_ctx = leaf0_type == "MSContextDW"
                 specs.extend([
-                    (f"Detect/cv3.{idx}.{layer_idx} (DW+PW)", l_path, "subblock", b_path),
-                    (f"Detect/cv3.{idx}.{layer_idx}.0 (DWConv3x3)", f"{l_path}.0", "leaf", l_path),
+                    (f"Detect/cv3.{idx}.{layer_idx} ({'MSContext+PW' if is_ms_ctx else 'DW+PW'})", l_path, "subblock", b_path),
+                    (f"Detect/cv3.{idx}.{layer_idx}.0 ({'MSContextDW' if is_ms_ctx else 'DWConv3x3'})", f"{l_path}.0", "leaf", l_path),
                     (f"Detect/cv3.{idx}.{layer_idx}.1 (PWConv1x1)", f"{l_path}.1", "leaf", l_path),
                 ])
             elif l_path in modules:

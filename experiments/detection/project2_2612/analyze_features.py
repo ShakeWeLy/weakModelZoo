@@ -62,6 +62,8 @@ def _resolve_feature_layers(model: torch.nn.Module) -> tuple[str, ...]:
         layers.insert(p3_idx, "neck.c3k2_p4")
     if "neck.p2_lce" in modules and "neck.p2_lce" not in layers:
         layers.append("neck.p2_lce")
+    if "neck.p2_sem_gate" in modules and "neck.p2_sem_gate" not in layers:
+        layers.append("neck.p2_sem_gate")
     if "neck.p2_to_p3" in modules and "neck.p2_to_p3" not in layers:
         layers.append("neck.p2_to_p3")
     if "neck.c3k2_p2" in modules:

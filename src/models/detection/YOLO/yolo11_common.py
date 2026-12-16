@@ -6,7 +6,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from src.models.detection.YOLO.common import Conv
+from src.models.detection.YOLO.common import Conv, DWConv
 from src.models.detection.YOLO.yolov8_common import Bottleneck
 from src.module.conv.PConv.PConv import PConv
 
@@ -419,6 +419,30 @@ class PostContrastEnhance(nn.Module):
         abs_c = contrast.abs()
         sp = torch.cat((abs_c.mean(1, keepdim=True), abs_c.amax(1, keepdim=True)), dim=1)
         return x + self.alpha * (contrast * self.spatial_gate(sp))
+
+
+class SemanticGate(nn.Module):
+    """Top-down P3->P2 semantic gate suppressing shallow background clutter."""
+
+    def __init__(self, c_sem: int, c_low: int, hidden: int = 16) -> None:
+        super().__init__()
+        self.w_g = nn.Sequential(
+            DWConv(c_sem, c_sem, 3, act=False),
+            Conv(c_sem, hidden, 1, act=False),
+        )
+        self.w_x = Conv(c_low, hidden, 1, act=False)
+        self.act = nn.SiLU()
+        self.psi_conv = nn.Conv2d(hidden, 1, 1, bias=True)
+        nn.init.constant_(self.psi_conv.bias, 0.85)
+        r = max(8, c_low // 4)
+        self.ch_fc1 = nn.Conv2d(c_sem, r, 1, bias=True)
+        self.ch_fc2 = nn.Conv2d(r, c_low, 1, bias=True)
+        nn.init.constant_(self.ch_fc2.bias, 0.85)
+
+    def forward(self, g_sem: torch.Tensor, p_low: torch.Tensor) -> torch.Tensor:
+        sp = torch.sigmoid(self.psi_conv(self.act(self.w_g(g_sem) + self.w_x(p_low))))
+        ch = torch.sigmoid(self.ch_fc2(self.act(self.ch_fc1(g_sem.mean(dim=(2, 3), keepdim=True)))))
+        return p_low * (0.25 + 1.5 * (sp * ch))
 
 
 if __name__ == "__main__":

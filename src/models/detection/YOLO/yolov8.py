@@ -193,6 +193,34 @@ def _normalize_task_interact_mode(task_interact: bool | str) -> str:
     raise ValueError(f"未知 task_interact 模式: {task_interact}（可选 False / True / 'v1' / 'detach' / 'v2'）")
 
 
+class MSContextDW(nn.Module):
+    """Multi-scale isotropic + dilated + directional strip depthwise context for cls."""
+
+    def __init__(self, c: int, init_alpha: float = 0.1) -> None:
+        super().__init__()
+        self.dw3 = DWConv(c, c, 3, 1)
+        self.dw_d2 = nn.Sequential(
+            nn.Conv2d(c, c, 3, stride=1, padding=2, dilation=2, groups=c, bias=False),
+            nn.BatchNorm2d(c, eps=1e-3, momentum=0.03),
+            nn.SiLU(),
+        )
+        self.strip_h = nn.Sequential(
+            nn.Conv2d(c, c, (1, 5), stride=1, padding=(0, 2), groups=c, bias=False),
+            nn.BatchNorm2d(c, eps=1e-3, momentum=0.03),
+            nn.SiLU(),
+        )
+        self.strip_v = nn.Sequential(
+            nn.Conv2d(c, c, (5, 1), stride=1, padding=(2, 0), groups=c, bias=False),
+            nn.BatchNorm2d(c, eps=1e-3, momentum=0.03),
+            nn.SiLU(),
+        )
+        self.ctx_alpha = nn.Parameter(torch.full((1, c, 1, 1), float(init_alpha)))
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        ctx = self.dw_d2(x) + 0.5 * (self.strip_h(x) + self.strip_v(x))
+        return self.dw3(x) + self.ctx_alpha * ctx
+
+
 class Detect(nn.Module):
     """Anchor-Free 检测头：框分支 (4*reg_max) + 分类分支 (nc)，无 objectness。"""
 
@@ -205,6 +233,7 @@ class Detect(nn.Module):
         dw_cls: bool = False,
         cls_min_ch: int | None = None,
         task_interact: bool | str = False,
+        cls_context: bool = False,
     ) -> None:
         super().__init__()
         self.nc = nc
@@ -213,6 +242,7 @@ class Detect(nn.Module):
         self.no = nc + reg_max * 4
         self.task_interact_mode = _normalize_task_interact_mode(task_interact)
         self.task_interact = self.task_interact_mode != "none"
+        self.cls_context = bool(cls_context)
         if len(strides) != self.nl:
             raise ValueError("ch / strides 尺度数需一致")
         if cls_min_ch is not None and int(cls_min_ch) <= 0:
@@ -228,14 +258,19 @@ class Detect(nn.Module):
             self.cv3 = nn.ModuleList(
                 nn.Sequential(
                     nn.Sequential(DWConv(x, x, 3), Conv(x, c3, 1)),
-                    nn.Sequential(DWConv(c3, c3, 3), Conv(c3, c3, 1)),
+                    nn.Sequential(MSContextDW(c3) if self.cls_context else DWConv(c3, c3, 3), Conv(c3, c3, 1)),
                     nn.Conv2d(c3, nc, 1),
                 )
                 for x in ch
             )
         else:
             self.cv3 = nn.ModuleList(
-                nn.Sequential(Conv(x, c3, 3), Conv(c3, c3, 3), nn.Conv2d(c3, nc, 1)) for x in ch
+                nn.Sequential(
+                    Conv(x, c3, 3),
+                    MSContextDW(c3) if self.cls_context else Conv(c3, c3, 3),
+                    nn.Conv2d(c3, nc, 1),
+                )
+                for x in ch
             )
         if self.task_interact_mode == "detach":
             self.interact: nn.ModuleList | None = nn.ModuleList(

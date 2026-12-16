@@ -18,6 +18,7 @@ from src.models.detection.YOLO.yolo11_common import (
     C3k2,
     LocalContrastEnhance,
     PostContrastEnhance,
+    SemanticGate,
     SPDConv,
 )
 
@@ -100,12 +101,16 @@ class YOLO11Neck(nn.Module):
         head_mode: str = "p345",
         p2_ch: int | None = None,
         p2_lce: bool | str = False,
+        p2_sem_gate: bool = False,
     ) -> None:
         super().__init__()
         if head_mode not in HEAD_MODES:
             raise ValueError(f"未知 head_mode: {head_mode}（可选 {', '.join(HEAD_MODES)}）")
+        if p2_sem_gate and head_mode not in ("p2", "p23"):
+            raise ValueError("p2_sem_gate=True 仅在 head_mode='p2'/'p23' 下有效")
         self.head_mode = head_mode
         self.p2_lce_mode = _normalize_p2_lce_mode(p2_lce)
+        self.p2_sem_gate_enabled = bool(p2_sem_gate)
         s = _Scaler(gw, gd)
         c2, c3, c4, c5 = s.c(128), s.c(256), s.c(512), s.c(1024)
         self.up = nn.Upsample(scale_factor=2, mode="nearest")
@@ -135,7 +140,12 @@ class YOLO11Neck(nn.Module):
             if p2_ch is None:
                 raise ValueError(f"head_mode={head_mode} 需要传入 Backbone 的 p2_ch")
             self.reduce3 = Conv(c3, c2, 1, 1)
+            self.p2_sem_gate: SemanticGate | None = (
+                SemanticGate(c2, p2_ch) if self.p2_sem_gate_enabled else None
+            )
             self.c3k2_p2 = C3k2(c2 + p2_ch, c2, s.n(2), shortcut=False, block_type=block_type)
+        else:
+            self.p2_sem_gate = None
         if head_mode == "p23":
             self.down2 = Conv(c2, c2, 3, 2)
             self.c3k2_n3 = C3k2(c2 + c2, c3, s.n(2), shortcut=False, block_type=block_type)
@@ -176,7 +186,9 @@ class YOLO11Neck(nn.Module):
         if self.head_mode in ("p2", "p23"):
             assert p2 is not None
             x3_r = self.reduce3(x3)
-            x2 = self.c3k2_p2(torch.cat((self.up(x3_r), p2), 1))
+            x3_up = self.up(x3_r)
+            p2_fused = self.p2_sem_gate(x3_up, p2) if self.p2_sem_gate is not None else p2
+            x2 = self.c3k2_p2(torch.cat((x3_up, p2_fused), 1))
             if self.p2_lce_mode == "post" and self.p2_lce is not None:
                 x2 = self.p2_lce(x2)
             if self.head_mode == "p2":
@@ -213,7 +225,9 @@ class YOLO11(nn.Module):
         head_mode: str = "p345",
         p2_to_p3: bool = False,
         p2_lce: bool | str = False,
+        p2_sem_gate: bool = False,
         task_interact: bool | str = False,
+        cls_context: bool = False,
         stage5_scale: float = 1.0,
         stage5_c3k: bool = True,
     ) -> None:
@@ -235,7 +249,9 @@ class YOLO11(nn.Module):
         self.p2_to_p3 = p2_to_p3
         self.p2_lce = p2_lce
         self.p2_lce_mode = p2_lce_mode
+        self.p2_sem_gate = bool(p2_sem_gate)
         self.task_interact = task_interact
+        self.cls_context = bool(cls_context)
         self.stage5_scale = stage5_scale
         self.stage5_c3k = stage5_c3k
         if p2_to_p3 and head_mode in ("p2", "p23"):
@@ -259,6 +275,7 @@ class YOLO11(nn.Module):
             head_mode=head_mode,
             p2_ch=self.backbone.p2_channels if need_p2 else None,
             p2_lce=p2_lce,
+            p2_sem_gate=p2_sem_gate,
         )
         strides = HEAD_STRIDE_MAP[head_mode]
         self.detect = Detect(
@@ -269,6 +286,7 @@ class YOLO11(nn.Module):
             dw_cls=resolved_dw_cls,
             cls_min_ch=cls_min_ch,
             task_interact=task_interact,
+            cls_context=cls_context,
         )
 
     @property
