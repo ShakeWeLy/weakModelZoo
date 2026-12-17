@@ -3,15 +3,13 @@
 #   Stage 1 (~1.9h)：2 组新 --fast (seed42) 注意力对照
 #     - ctx_simam : MSContextDW + SimAM (无参 3D 能量注意力)
 #     - ca        : 仅 CoordAtt (拆解单独坐标注意力贡献)
-#   Stage 2 (~8.4h)：100% 全量定稿队列（clsgain_nwd 3-seed 已齐，补跑 ctx 与 ctx_ca 全量）
+#   Stage 2 (~4.1h)：100% 全量对照（先各跑 1 个 seed42 看谁超越 clsgain_nwd）
 #     - yolo11s_official_p2_lite5_clsgain_nwd_ctx_seed42
 #     - yolo11s_official_p2_lite5_clsgain_nwd_ctx_ca_seed42
-#     - yolo11s_official_p2_lite5_clsgain_nwd_ctx_ca_seed43
-#     - yolo11s_official_p2_lite5_clsgain_nwd_ctx_ca_seed44
 #
 # 用法（仓库根目录）：
 #   nohup bash experiments/detection/project2_2612/run_yolo11_attn_full.sh > train_attn_full.log 2>&1 &
-#   FULL_MODELS="yolo11s_official_p2_lite5_clsgain_nwd_ctx_seed42 yolo11s_official_p2_lite5_clsgain_nwd_ctx_ca_seed42" bash experiments/detection/project2_2612/run_yolo11_attn_full.sh
+#   FULL_MODELS="yolo11s_official_p2_lite5_clsgain_nwd_ctx_ca_seed42 yolo11s_official_p2_lite5_clsgain_nwd_ctx_ca_seed43 yolo11s_official_p2_lite5_clsgain_nwd_ctx_ca_seed44" bash experiments/detection/project2_2612/run_yolo11_attn_full.sh
 
 set -euo pipefail
 
@@ -31,7 +29,7 @@ esac
 DEFAULT_FAST_PREFIXES="yolo11s_official_p2_lite5_clsgain_nwd_ctx_simam yolo11s_official_p2_lite5_clsgain_nwd_ca"
 read -r -a FAST_PREFIX_LIST <<< "${FAST_PREFIXES:-$DEFAULT_FAST_PREFIXES}"
 read -r -a FAST_SEED_LIST <<< "${FAST_SEEDS:-42}"
-DEFAULT_FULL_MODELS="yolo11s_official_p2_lite5_clsgain_nwd_ctx_seed42 yolo11s_official_p2_lite5_clsgain_nwd_ctx_ca_seed42 yolo11s_official_p2_lite5_clsgain_nwd_ctx_ca_seed43 yolo11s_official_p2_lite5_clsgain_nwd_ctx_ca_seed44"
+DEFAULT_FULL_MODELS="yolo11s_official_p2_lite5_clsgain_nwd_ctx_seed42 yolo11s_official_p2_lite5_clsgain_nwd_ctx_ca_seed42"
 read -r -a FULL_MODEL_LIST <<< "${FULL_MODELS:-$DEFAULT_FULL_MODELS}"
 
 if [[ "${SKIP_FAST:-0}" != "1" ]]; then
