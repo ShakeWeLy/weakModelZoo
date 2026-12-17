@@ -196,29 +196,102 @@ def _normalize_task_interact_mode(task_interact: bool | str) -> str:
 class MSContextDW(nn.Module):
     """Multi-scale isotropic + dilated + directional strip depthwise context for cls."""
 
-    def __init__(self, c: int, init_alpha: float = 0.1) -> None:
+    def __init__(
+        self,
+        c: int,
+        init_alpha: float = 0.1,
+        dilation: int = 2,
+        strip_k: int = 5,
+        include_strip: bool = True,
+        decoupled: bool = False,
+    ) -> None:
         super().__init__()
+        self.decoupled = bool(decoupled)
         self.dw3 = DWConv(c, c, 3, 1)
         self.dw_d2 = nn.Sequential(
-            nn.Conv2d(c, c, 3, stride=1, padding=2, dilation=2, groups=c, bias=False),
+            nn.Conv2d(c, c, 3, stride=1, padding=dilation, dilation=dilation, groups=c, bias=False),
             nn.BatchNorm2d(c, eps=1e-3, momentum=0.03),
             nn.SiLU(),
         )
-        self.strip_h = nn.Sequential(
-            nn.Conv2d(c, c, (1, 5), stride=1, padding=(0, 2), groups=c, bias=False),
-            nn.BatchNorm2d(c, eps=1e-3, momentum=0.03),
-            nn.SiLU(),
-        )
-        self.strip_v = nn.Sequential(
-            nn.Conv2d(c, c, (5, 1), stride=1, padding=(2, 0), groups=c, bias=False),
-            nn.BatchNorm2d(c, eps=1e-3, momentum=0.03),
-            nn.SiLU(),
-        )
-        self.ctx_alpha = nn.Parameter(torch.full((1, c, 1, 1), float(init_alpha)))
+        if include_strip:
+            pad = strip_k // 2
+            self.strip_h: nn.Module | None = nn.Sequential(
+                nn.Conv2d(c, c, (1, strip_k), stride=1, padding=(0, pad), groups=c, bias=False),
+                nn.BatchNorm2d(c, eps=1e-3, momentum=0.03),
+                nn.SiLU(),
+            )
+            self.strip_v: nn.Module | None = nn.Sequential(
+                nn.Conv2d(c, c, (strip_k, 1), stride=1, padding=(pad, 0), groups=c, bias=False),
+                nn.BatchNorm2d(c, eps=1e-3, momentum=0.03),
+                nn.SiLU(),
+            )
+        else:
+            self.strip_h = None
+            self.strip_v = None
+        if self.decoupled:
+            self.alpha_ring = nn.Parameter(torch.full((1, c, 1, 1), float(init_alpha)))
+            self.alpha_strip = nn.Parameter(torch.full((1, c, 1, 1), 0.01)) if include_strip else None
+            self.ctx_alpha = None
+        else:
+            self.ctx_alpha = nn.Parameter(torch.full((1, c, 1, 1), float(init_alpha)))
+            self.alpha_ring = None
+            self.alpha_strip = None
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        ctx = self.dw_d2(x) + 0.5 * (self.strip_h(x) + self.strip_v(x))
-        return self.dw3(x) + self.ctx_alpha * ctx
+        core = self.dw3(x)
+        surr = self.dw_d2(x)
+        strip = (
+            0.5 * (self.strip_h(x) + self.strip_v(x))
+            if self.strip_h is not None and self.strip_v is not None
+            else None
+        )
+        if self.decoupled:
+            assert self.alpha_ring is not None
+            out = core + self.alpha_ring * (core - surr)
+            if strip is not None and self.alpha_strip is not None:
+                out = out + self.alpha_strip * strip
+            return out
+        ctx = surr + strip if strip is not None else surr
+        assert self.ctx_alpha is not None
+        return core + self.ctx_alpha * ctx
+
+
+class CoordAtt(nn.Module):
+    """Coordinate attention encoding global row/col strip context for cls head."""
+
+    def __init__(self, c: int, reduction: int = 8) -> None:
+        super().__init__()
+        mip = max(8, c // reduction)
+        self.conv1 = nn.Conv2d(c, mip, 1, bias=False)
+        self.bn1 = nn.BatchNorm2d(mip, eps=1e-3, momentum=0.03)
+        self.act = nn.Hardswish()
+        self.conv_h = nn.Conv2d(mip, c, 1, bias=True)
+        self.conv_w = nn.Conv2d(mip, c, 1, bias=True)
+        nn.init.constant_(self.conv_h.bias, 0.85)
+        nn.init.constant_(self.conv_w.bias, 0.85)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        _n, _c, h, w = x.shape
+        x_h = x.mean(dim=3, keepdim=True)
+        x_w = x.mean(dim=2, keepdim=True).permute(0, 1, 3, 2)
+        y = self.act(self.bn1(self.conv1(torch.cat((x_h, x_w), dim=2))))
+        y_h, y_w = torch.split(y, (h, w), dim=2)
+        a_h = torch.sigmoid(self.conv_h(y_h))
+        a_w = torch.sigmoid(self.conv_w(y_w.permute(0, 1, 3, 2)))
+        return x * (0.25 + 1.5 * (a_h * a_w))
+
+
+def _normalize_cls_context_mode(cls_context: bool | str) -> str:
+    if isinstance(cls_context, bool):
+        return "v1" if cls_context else "none"
+    mode = str(cls_context).strip().lower()
+    if mode in ("false", "none", "off", "0", ""):
+        return "none"
+    if mode in ("true", "v1", "1"):
+        return "v1"
+    if mode in ("dec", "dual", "ca"):
+        return mode
+    raise ValueError(f"未知 cls_context 模式: {cls_context}（可选 False / True / 'v1' / 'dec' / 'dual' / 'ca'）")
 
 
 class Detect(nn.Module):
@@ -233,7 +306,7 @@ class Detect(nn.Module):
         dw_cls: bool = False,
         cls_min_ch: int | None = None,
         task_interact: bool | str = False,
-        cls_context: bool = False,
+        cls_context: bool | str = False,
     ) -> None:
         super().__init__()
         self.nc = nc
@@ -242,7 +315,8 @@ class Detect(nn.Module):
         self.no = nc + reg_max * 4
         self.task_interact_mode = _normalize_task_interact_mode(task_interact)
         self.task_interact = self.task_interact_mode != "none"
-        self.cls_context = bool(cls_context)
+        self.cls_context_mode = _normalize_cls_context_mode(cls_context)
+        self.cls_context = self.cls_context_mode != "none"
         if len(strides) != self.nl:
             raise ValueError("ch / strides 尺度数需一致")
         if cls_min_ch is not None and int(cls_min_ch) <= 0:
@@ -255,19 +329,30 @@ class Detect(nn.Module):
             nn.Sequential(Conv(x, c2, 3), Conv(c2, c2, 3), nn.Conv2d(c2, 4 * reg_max, 1)) for x in ch
         )
         if dw_cls:
-            self.cv3 = nn.ModuleList(
-                nn.Sequential(
-                    nn.Sequential(DWConv(x, x, 3), Conv(x, c3, 1)),
-                    nn.Sequential(MSContextDW(c3) if self.cls_context else DWConv(c3, c3, 3), Conv(c3, c3, 1)),
-                    nn.Conv2d(c3, nc, 1),
-                )
-                for x in ch
-            )
+            cv3_list = []
+            for x in ch:
+                if self.cls_context_mode == "dual":
+                    s0 = nn.Sequential(MSContextDW(x, dilation=2, include_strip=False), Conv(x, c3, 1))
+                    s1 = nn.Sequential(MSContextDW(c3, dilation=3, strip_k=7), Conv(c3, c3, 1))
+                elif self.cls_context_mode == "dec":
+                    s0 = nn.Sequential(DWConv(x, x, 3), Conv(x, c3, 1))
+                    s1 = nn.Sequential(MSContextDW(c3, decoupled=True), Conv(c3, c3, 1))
+                elif self.cls_context_mode == "ca":
+                    s0 = nn.Sequential(DWConv(x, x, 3), Conv(x, c3, 1))
+                    s1 = nn.Sequential(MSContextDW(c3), Conv(c3, c3, 1), CoordAtt(c3))
+                elif self.cls_context_mode == "v1":
+                    s0 = nn.Sequential(DWConv(x, x, 3), Conv(x, c3, 1))
+                    s1 = nn.Sequential(MSContextDW(c3), Conv(c3, c3, 1))
+                else:
+                    s0 = nn.Sequential(DWConv(x, x, 3), Conv(x, c3, 1))
+                    s1 = nn.Sequential(DWConv(c3, c3, 3), Conv(c3, c3, 1))
+                cv3_list.append(nn.Sequential(s0, s1, nn.Conv2d(c3, nc, 1)))
+            self.cv3 = nn.ModuleList(cv3_list)
         else:
             self.cv3 = nn.ModuleList(
                 nn.Sequential(
                     Conv(x, c3, 3),
-                    MSContextDW(c3) if self.cls_context else Conv(c3, c3, 3),
+                    MSContextDW(c3, decoupled=self.cls_context_mode == "dec") if self.cls_context else Conv(c3, c3, 3),
                     nn.Conv2d(c3, nc, 1),
                 )
                 for x in ch

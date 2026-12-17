@@ -209,11 +209,15 @@ def _detect_branch_specs(model: nn.Module, modules: dict[str, nn.Module]) -> lis
             if f"{l_path}.0" in modules and f"{l_path}.1" in modules:
                 leaf0_type = type(modules[f"{l_path}.0"]).__name__
                 is_ms_ctx = leaf0_type == "MSContextDW"
+                has_ca = f"{l_path}.2" in modules
+                block_tag = "MSContext+PW+CA" if has_ca else ("MSContext+PW" if is_ms_ctx else "DW+PW")
                 specs.extend([
-                    (f"Detect/cv3.{idx}.{layer_idx} ({'MSContext+PW' if is_ms_ctx else 'DW+PW'})", l_path, "subblock", b_path),
+                    (f"Detect/cv3.{idx}.{layer_idx} ({block_tag})", l_path, "subblock", b_path),
                     (f"Detect/cv3.{idx}.{layer_idx}.0 ({'MSContextDW' if is_ms_ctx else 'DWConv3x3'})", f"{l_path}.0", "leaf", l_path),
                     (f"Detect/cv3.{idx}.{layer_idx}.1 (PWConv1x1)", f"{l_path}.1", "leaf", l_path),
                 ])
+                if has_ca:
+                    specs.append((f"Detect/cv3.{idx}.{layer_idx}.2 ({type(modules[f'{l_path}.2']).__name__})", f"{l_path}.2", "leaf", l_path))
             elif l_path in modules:
                 specs.append((f"Detect/cv3.{idx}.{layer_idx} (Conv3x3)", l_path, "leaf", b_path))
         if f"{b_path}.2" in modules:

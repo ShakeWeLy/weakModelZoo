@@ -241,7 +241,7 @@ class YOLO11(nn.Module):
         p2_sem_gate: bool = False,
         p2_sam: bool | int = False,
         task_interact: bool | str = False,
-        cls_context: bool = False,
+        cls_context: bool | str = False,
         stage5_scale: float = 1.0,
         stage5_c3k: bool = True,
     ) -> None:
@@ -266,7 +266,7 @@ class YOLO11(nn.Module):
         self.p2_sem_gate = bool(p2_sem_gate)
         self.p2_sam = p2_sam
         self.task_interact = task_interact
-        self.cls_context = bool(cls_context)
+        self.cls_context = cls_context
         self.stage5_scale = stage5_scale
         self.stage5_c3k = stage5_c3k
         if p2_to_p3 and head_mode in ("p2", "p23"):
