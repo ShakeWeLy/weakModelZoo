@@ -281,6 +281,22 @@ class CoordAtt(nn.Module):
         return x * (0.25 + 1.5 * (a_h * a_w))
 
 
+class SimAM(nn.Module):
+    """Parameter-free 3D energy attention highlighting isolated foreground points."""
+
+    def __init__(self, e_lambda: float = 1e-4) -> None:
+        super().__init__()
+        self.e_lambda = float(e_lambda)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        xf = x.float()
+        n = max(xf.shape[2] * xf.shape[3] - 1, 1)
+        d = (xf - xf.mean(dim=(2, 3), keepdim=True)).square()
+        v = d.sum(dim=(2, 3), keepdim=True) / n
+        e_inv = d / (4.0 * (v + self.e_lambda)) + 0.5
+        return x * torch.sigmoid(e_inv).to(x.dtype)
+
+
 def _normalize_cls_context_mode(cls_context: bool | str) -> str:
     if isinstance(cls_context, bool):
         return "v1" if cls_context else "none"
@@ -289,9 +305,11 @@ def _normalize_cls_context_mode(cls_context: bool | str) -> str:
         return "none"
     if mode in ("true", "v1", "1"):
         return "v1"
-    if mode in ("dec", "dual", "ca"):
+    if mode in ("dec", "dual", "ca", "ca_only", "ctx_simam", "simam"):
         return mode
-    raise ValueError(f"未知 cls_context 模式: {cls_context}（可选 False / True / 'v1' / 'dec' / 'dual' / 'ca'）")
+    raise ValueError(
+        f"未知 cls_context 模式: {cls_context}（可选 False / True / 'v1' / 'dec' / 'dual' / 'ca' / 'ca_only' / 'ctx_simam' / 'simam'）"
+    )
 
 
 class Detect(nn.Module):
@@ -329,24 +347,23 @@ class Detect(nn.Module):
             nn.Sequential(Conv(x, c2, 3), Conv(c2, c2, 3), nn.Conv2d(c2, 4 * reg_max, 1)) for x in ch
         )
         if dw_cls:
+            mode = self.cls_context_mode
             cv3_list = []
             for x in ch:
-                if self.cls_context_mode == "dual":
-                    s0 = nn.Sequential(MSContextDW(x, dilation=2, include_strip=False), Conv(x, c3, 1))
-                    s1 = nn.Sequential(MSContextDW(c3, dilation=3, strip_k=7), Conv(c3, c3, 1))
-                elif self.cls_context_mode == "dec":
-                    s0 = nn.Sequential(DWConv(x, x, 3), Conv(x, c3, 1))
-                    s1 = nn.Sequential(MSContextDW(c3, decoupled=True), Conv(c3, c3, 1))
-                elif self.cls_context_mode == "ca":
-                    s0 = nn.Sequential(DWConv(x, x, 3), Conv(x, c3, 1))
-                    s1 = nn.Sequential(MSContextDW(c3), Conv(c3, c3, 1), CoordAtt(c3))
-                elif self.cls_context_mode == "v1":
-                    s0 = nn.Sequential(DWConv(x, x, 3), Conv(x, c3, 1))
-                    s1 = nn.Sequential(MSContextDW(c3), Conv(c3, c3, 1))
+                stem0 = MSContextDW(x, dilation=2, include_strip=False) if mode == "dual" else DWConv(x, x, 3)
+                s0 = nn.Sequential(stem0, Conv(x, c3, 1))
+                if mode == "dual":
+                    stem1: nn.Module = MSContextDW(c3, dilation=3, strip_k=7)
+                elif mode in ("v1", "dec", "ca", "ctx_simam"):
+                    stem1 = MSContextDW(c3, decoupled=(mode == "dec"))
                 else:
-                    s0 = nn.Sequential(DWConv(x, x, 3), Conv(x, c3, 1))
-                    s1 = nn.Sequential(DWConv(c3, c3, 3), Conv(c3, c3, 1))
-                cv3_list.append(nn.Sequential(s0, s1, nn.Conv2d(c3, nc, 1)))
+                    stem1 = DWConv(c3, c3, 3)
+                s1_layers: list[nn.Module] = [stem1, Conv(c3, c3, 1)]
+                if mode in ("ca", "ca_only"):
+                    s1_layers.append(CoordAtt(c3))
+                elif mode in ("ctx_simam", "simam"):
+                    s1_layers.append(SimAM())
+                cv3_list.append(nn.Sequential(s0, nn.Sequential(*s1_layers), nn.Conv2d(c3, nc, 1)))
             self.cv3 = nn.ModuleList(cv3_list)
         else:
             self.cv3 = nn.ModuleList(
