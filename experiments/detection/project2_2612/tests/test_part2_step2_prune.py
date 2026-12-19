@@ -319,6 +319,7 @@ def test_end_to_end_prune_cli_and_finetune(tmp_path: Path) -> None:
 
     assert out_run.parents[1] == tmp_path / "prunes"
     assert (out_run / "prune_report.json").is_file()
+    assert (out_run / "prune.log").is_file()
     report = json.loads((out_run / "prune_report.json").read_text(encoding="utf-8"))
     assert report["param_keep_ratio"] < 0.75
     assert report["before"]["params"]["backbone.stage2"] == report["after"]["params"]["backbone.stage2"]

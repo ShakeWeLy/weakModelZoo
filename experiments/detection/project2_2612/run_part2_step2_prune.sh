@@ -1,31 +1,31 @@
 #!/usr/bin/env bash
 # Part II 第二小节（Detect/cv2 算力减负 + Stage4/5 + c3k2_p4 分层保护式结构剪枝）服务器一键队列脚本。
 #
-# 包含两大消融路线（可通过环境变量灵活拆分/组合）：
-#   1. 路线 A（Detect/cv2 轻量化，从头训练或 --fast 初筛）：
-#        boxhalf / boxdw / boxdwhalf
-#   2. 路线 B（基于已训好 ctx_ca/cv3w128 Teacher 执行 Taylor1 校准 + 分层保护结构剪枝 + 微调恢复）：
-#        presets: box_half / lite_p45 / compact_p45 / ultra_tiny
-#   3. 可选自动导出 TensorRT FP16 引擎并实测端到端延迟（EXPORT_AFTER=1）
-#   4. 自动汇总所有 Stage2 实验的 Params / GFLOPs / mAP@50 / <16px / FN 到 runs/part2_step2_summary.{csv,md}
+# 目录与日志约定：
+#   1. 所有结果统一写入独立根目录（不进入 runs/）：
+#        experiments/detection/project2_2612/prunes/<Model>/<Run>/
+#   2. 每个模型的完整运行日志直接保存在对应的模型目录下：
+#        experiments/detection/project2_2612/prunes/<Model>/run_<时间戳>.log
+#        experiments/detection/project2_2612/prunes/<Model>/latest.log
+#      同时单次运行目录内保留：prune.log / train.log / eval.log。
+#   3. 跨模型汇总报告输出至：
+#        experiments/detection/project2_2612/prunes/part2_step2_summary.{csv,md}
 #
-# 完整终端日志自动保存至：
-#   experiments/detection/project2_2612/prunes/logs/part2_step2_<时间戳>.log
-#   experiments/detection/project2_2612/prunes/logs/latest_part2_step2.log
-# 所有剪枝与 box_mode 消融结果统一写入：
-#   experiments/detection/project2_2612/prunes/<Model>/<Run>/（与 runs/、exports/ 结构一致）
+# 包含两大消融路线（可通过环境变量灵活拆分/组合）：
+#   - 路线 A（Detect/cv2 轻量化，从头训练或 --fast 初筛）：boxhalf / boxdw / boxdwhalf
+#   - 路线 B（基于已训好 Teacher 执行 Taylor1 校准 + 分层保护剪枝 + 微调恢复）：lite_p45 / compact_p45 / ultra_tiny / box_half
+#   - 可选自动导出 TensorRT FP16 引擎并实测端到端延迟（EXPORT_AFTER=1）
 #
 # 常用用法（仓库根目录）：
 #   # 默认：跑单测 + 路线 B 三个剪枝预设 (lite_p45 / compact_p45 / ultra_tiny) 各 50ep 微调
 #   nohup bash experiments/detection/project2_2612/run_part2_step2_prune.sh > /dev/null 2>&1 &
-#   tail -f experiments/detection/project2_2612/prunes/logs/latest_part2_step2.log
 #
-#   # 快速 --fast 初筛全套（路线 A + 路线 B 约 4 个预设，适合 1~2 小时内摸底）
+#   # 快速 --fast 初筛全套（路线 A + 路线 B 约 4 个预设）
 #   FAST=1 RUN_BOX_ABLATIONS=1 FINETUNE_EPOCHS=30 PRESETS="box_half lite_p45 compact_p45 ultra_tiny" \
 #     nohup bash experiments/detection/project2_2612/run_part2_step2_prune.sh > /dev/null 2>&1 &
 #
-#   # 仅微调好后同时构建 TRT FP16 引擎对比真实耗时：
-#   EXPORT_AFTER=1 nohup bash experiments/detection/project2_2612/run_part2_step2_prune.sh > /dev/null 2>&1 &
+#   # 查看对应模型实时日志示例：
+#   tail -f experiments/detection/project2_2612/prunes/YOLO11_official_p2_lite5_clsgain_nwd_ctx_ca_prune_lite_p45/latest.log
 
 set -Eeuo pipefail
 
@@ -36,14 +36,9 @@ PROJ="experiments/detection/project2_2612"
 PRUNES_DIR="${PRUNES_DIR:-prunes}"
 PRUNES_ROOT="$PROJ/$PRUNES_DIR"
 [[ "$PRUNES_DIR" = /* ]] && PRUNES_ROOT="$PRUNES_DIR"
-LOG_DIR="$PRUNES_ROOT/logs"
-mkdir -p "$LOG_DIR"
+mkdir -p "$PRUNES_ROOT"
 TS="$(date '+%Y%m%d_%H%M%S')"
-LOG_FILE="$LOG_DIR/part2_step2_${TS}.log"
-LATEST_LOG="$LOG_DIR/latest_part2_step2.log"
-
-exec > >(tee -a "$LOG_FILE") 2>&1
-ln -sfn "part2_step2_${TS}.log" "$LATEST_LOG" 2>/dev/null || cp "$LOG_FILE" "$LATEST_LOG"
+ACTIVE_LOG=""
 
 on_error() {
   local rc=$?
@@ -51,9 +46,10 @@ on_error() {
   echo ""
   echo "============================================================"
   echo "[ERROR] Part II Step 2 在第 ${line} 行失败 (exit=${rc})"
-  echo "完整日志文件: $ROOT/$LOG_FILE"
+  if [[ -n "$ACTIVE_LOG" ]]; then
+    echo "模型日志文件: $ACTIVE_LOG"
+  fi
   echo "============================================================"
-  cp "$LOG_FILE" "$LATEST_LOG" 2>/dev/null || true
   exit "$rc"
 }
 trap 'on_error $LINENO' ERR
@@ -95,30 +91,33 @@ FINETUNE_LR="${FINETUNE_LR:-0.002}"
 EXPORT_AFTER="${EXPORT_AFTER:-0}"
 EXPORT_ENGINES="${EXPORT_ENGINES:-fp16}"
 
+ENV_HEADER="$("$PYTHON_BIN" - << 'EOF'
+import platform, subprocess, torch
+lines = [
+    f"host={platform.node()} os={platform.platform()}",
+    f"torch={torch.__version__} cuda={torch.cuda.is_available()} device={torch.cuda.get_device_name(0) if torch.cuda.is_available() else 'cpu'}",
+]
+try:
+    rev = subprocess.check_output(["git", "rev-parse", "--short", "HEAD"], stderr=subprocess.DEVNULL, text=True).strip()
+    lines.append(f"git={rev}")
+except Exception:
+    pass
+print("\n".join(lines))
+EOF
+)"
+
 echo "============================================================"
 echo "Part II Step 2 (cv2 减负 + 分层保护剪枝) 开始: $(date '+%F %T')"
 echo "ROOT               : $ROOT"
 echo "PRUNES_ROOT        : $PRUNES_ROOT"
-echo "LOG_FILE           : $LOG_FILE"
 echo "PYTHON_BIN         : $PYTHON_BIN"
 echo "DATA_DIR           : $DATA_DIR"
 echo "FAST               : $FAST"
 echo "RUN_BOX_ABLATIONS  : $RUN_BOX_ABLATIONS ($BOX_MODELS)"
 echo "RUN_PRUNE          : $RUN_PRUNE (presets=[$PRESETS], criterion=$CRITERION, ep=$FINETUNE_EPOCHS, lr=$FINETUNE_LR)"
-echo "TEACHER_RUN        : $TEACHER_RUN"
 echo "EXPORT_AFTER       : $EXPORT_AFTER (engines=$EXPORT_ENGINES)"
+echo "$ENV_HEADER"
 echo "============================================================"
-
-echo ""
-echo "--- [Env Diagnostics] ---"
-uname -a
-git rev-parse --short HEAD 2>/dev/null || true
-"$PYTHON_BIN" -c "import torch; print('torch:', torch.__version__, 'cuda:', torch.cuda.is_available(), torch.cuda.get_device_name(0) if torch.cuda.is_available() else 'cpu')"
-if command -v nvidia-smi >/dev/null 2>&1; then
-  nvidia-smi --query-gpu=name,driver_version,memory.total,memory.free --format=csv,noheader || true
-fi
-echo "-------------------------"
-echo ""
 
 if [[ "$RUN_TESTS" == "1" ]]; then
   if "$PYTHON_BIN" -c "import pytest" >/dev/null 2>&1; then
@@ -130,7 +129,31 @@ if [[ "$RUN_TESTS" == "1" ]]; then
   echo ""
 fi
 
-NEW_RUN_DIRS=()
+init_model_log() {
+  local model_group="$1"
+  local model_dir="$PRUNES_ROOT/$model_group"
+  mkdir -p "$model_dir"
+  local mlog="$model_dir/run_${TS}.log"
+  local latest="$model_dir/latest.log"
+  ACTIVE_LOG="$mlog"
+  {
+    echo "============================================================"
+    echo "Model  : $model_group"
+    echo "Started: $(date '+%F %T')"
+    echo "Data   : $DATA_DIR | FAST=$FAST"
+    echo "$ENV_HEADER"
+    echo "============================================================"
+  } > "$mlog"
+  ln -sfn "run_${TS}.log" "$latest" 2>/dev/null || cp "$mlog" "$latest"
+  echo "$mlog"
+}
+
+sync_latest_log() {
+  local model_group="$1"
+  local mlog="$2"
+  local latest="$PRUNES_ROOT/$model_group/latest.log"
+  [[ ! -L "$latest" ]] && cp "$mlog" "$latest" 2>/dev/null || true
+}
 
 # ------------------------------------------------------------
 # 路线 A：Detect/cv2 轻量化消融（boxhalf / boxdw / boxdwhalf）
@@ -138,13 +161,24 @@ NEW_RUN_DIRS=()
 if [[ "$RUN_BOX_ABLATIONS" == "1" ]]; then
   read -r -a BOX_ARRAY <<< "$BOX_MODELS"
   for mname in "${BOX_ARRAY[@]}"; do
-    echo "============================================================"
-    echo "[$(date '+%F %T')] 路线 A 训练: $mname (FAST=$FAST)"
-    echo "============================================================"
-    TRAIN_ARGS=(-m "$mname" --set "dataset.data_dir=$DATA_DIR" --set "experiments.runs_dir=$PRUNES_DIR")
-    [[ "$FAST" == "1" ]] && TRAIN_ARGS+=(--fast)
-    [[ -n "$BOX_EPOCHS" ]] && TRAIN_ARGS+=(--epochs "$BOX_EPOCHS")
-    "$PYTHON_BIN" "$PROJ/train.py" "${TRAIN_ARGS[@]}"
+    MODEL_GROUP="$("$PYTHON_BIN" - "$mname" << 'PYEOF'
+import sys
+sys.path.insert(0, "experiments/detection/project2_2612")
+from trainer.config import build_config
+cfg = build_config(sys.argv[1])
+print(str(cfg["model"].get("display_name") or cfg["model"]["arch"]))
+PYEOF
+)"
+    MLOG="$(init_model_log "$MODEL_GROUP")"
+    {
+      echo ">>> [$(date '+%F %T')] 路线 A 训练: $mname -> $PRUNES_ROOT/$MODEL_GROUP"
+      TRAIN_ARGS=(-m "$mname" --set "dataset.data_dir=$DATA_DIR" --set "experiments.runs_dir=$PRUNES_DIR")
+      [[ "$FAST" == "1" ]] && TRAIN_ARGS+=(--fast)
+      [[ -n "$BOX_EPOCHS" ]] && TRAIN_ARGS+=(--epochs "$BOX_EPOCHS")
+      "$PYTHON_BIN" "$PROJ/train.py" "${TRAIN_ARGS[@]}"
+      echo ">>> [$(date '+%F %T')] 完成: $MODEL_GROUP"
+    } 2>&1 | tee -a "$MLOG"
+    sync_latest_log "$MODEL_GROUP" "$MLOG"
   done
 fi
 
@@ -163,51 +197,58 @@ if [[ "$RUN_PRUNE" == "1" ]]; then
       echo "[ERROR] Teacher run 不存在: $t_run" >&2
       exit 2
     fi
+    TEACHER_DISPLAY="$("$PYTHON_BIN" - "$t_run/config.yaml" << 'PYEOF'
+import sys, yaml
+from pathlib import Path
+cfg = yaml.safe_load(Path(sys.argv[1]).read_text(encoding="utf-8"))
+print(str(cfg["model"].get("display_name") or cfg["model"]["arch"]))
+PYEOF
+)"
     for preset in "${PRESET_ARRAY[@]}"; do
-      echo "============================================================"
-      echo "[$(date '+%F %T')] 路线 B 剪枝: teacher=$(basename "$t_run") preset=$preset criterion=$CRITERION"
-      echo "============================================================"
-      PRUNE_ARGS=(
-        "$t_run"
-        --preset "$preset"
-        --criterion "$CRITERION"
-        --calib-batches "$CALIB_BATCHES"
-        --calib-batch-size "$CALIB_BS"
-        --finetune-epochs "$FINETUNE_EPOCHS"
-        --lr "$FINETUNE_LR"
-        --prunes-dir "$PRUNES_ROOT"
-        --data-dir "$DATA_DIR"
-      )
-      [[ "$FAST" == "1" ]] && PRUNE_ARGS+=(--fast)
-
-      # 从日志捕获最终输出 run 目录（最后一行 "== 剪枝与恢复完成: <path>"）
+      MODEL_GROUP="${TEACHER_DISPLAY}_prune_${preset}"
+      MLOG="$(init_model_log "$MODEL_GROUP")"
       BEFORE_TS="$(date +%s)"
-      "$PYTHON_BIN" "$PROJ/prune.py" "${PRUNE_ARGS[@]}"
+      {
+        echo ">>> [$(date '+%F %T')] 路线 B 剪枝: teacher=$(basename "$t_run") preset=$preset criterion=$CRITERION"
+        echo ">>> 输出目录: $PRUNES_ROOT/$MODEL_GROUP"
+        PRUNE_ARGS=(
+          "$t_run"
+          --preset "$preset"
+          --criterion "$CRITERION"
+          --calib-batches "$CALIB_BATCHES"
+          --calib-batch-size "$CALIB_BS"
+          --finetune-epochs "$FINETUNE_EPOCHS"
+          --lr "$FINETUNE_LR"
+          --prunes-dir "$PRUNES_ROOT"
+          --data-dir "$DATA_DIR"
+        )
+        [[ "$FAST" == "1" ]] && PRUNE_ARGS+=(--fast)
+        "$PYTHON_BIN" "$PROJ/prune.py" "${PRUNE_ARGS[@]}"
 
-      # 查找最新产生的 prune 目录用于可选 TensorRT 导出
-      LATEST_PRUNED="$("$PYTHON_BIN" - "$PRUNES_ROOT" "$BEFORE_TS" << 'PYEOF'
+        LATEST_PRUNED="$("$PYTHON_BIN" - "$PRUNES_ROOT/$MODEL_GROUP" "$BEFORE_TS" << 'PYEOF'
 import sys
 from pathlib import Path
 
-runs_root = Path(sys.argv[1])
+model_dir = Path(sys.argv[1])
 since_ts = float(sys.argv[2])
-cands = []
-for p in runs_root.glob("*/*/prune_report.json"):
-    if p.stat().st_mtime >= since_ts - 5:
-        cands.append((p.stat().st_mtime, p.parent))
+cands = [
+    (p.stat().st_mtime, p.parent)
+    for p in model_dir.glob("*/prune_report.json")
+    if p.stat().st_mtime >= since_ts - 5
+]
 if cands:
     cands.sort(key=lambda x: x[0])
     print(str(cands[-1][1]))
 PYEOF
 )"
-      if [[ -n "$LATEST_PRUNED" ]]; then
-        NEW_RUN_DIRS+=("$LATEST_PRUNED")
-        if [[ "$EXPORT_AFTER" == "1" ]]; then
+        if [[ -n "$LATEST_PRUNED" && "$EXPORT_AFTER" == "1" ]]; then
           echo ">>> 自动导出并压测 TensorRT ($EXPORT_ENGINES): $LATEST_PRUNED"
           "$PYTHON_BIN" "$PROJ/export.py" "$LATEST_PRUNED" --checkpoint best --engines "$EXPORT_ENGINES" --ort-python "$ORT_PYTHON"
           "$PYTHON_BIN" "$PROJ/analyze_export.py" "$LATEST_PRUNED" --checkpoint best --split test --data-dir "$DATA_DIR" --ort-python "$ORT_PYTHON"
         fi
-      fi
+        echo ">>> [$(date '+%F %T')] 完成: $MODEL_GROUP"
+      } 2>&1 | tee -a "$MLOG"
+      sync_latest_log "$MODEL_GROUP" "$MLOG"
     done
   done
 fi
@@ -306,8 +347,7 @@ if rows:
     print(f"已生成汇总:\n  {csv_out}\n  {md_out}")
 EOF
 
-cp "$LOG_FILE" "$LATEST_LOG" 2>/dev/null || true
 echo "============================================================"
 echo "Part II Step 2 全部完成: $(date '+%F %T')"
-echo "完整日志: $LOG_FILE"
+echo "各模型独立日志位于: $PRUNES_ROOT/<Model>/latest.log (及 run_<TS>.log)"
 echo "============================================================"

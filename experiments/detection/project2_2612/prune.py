@@ -184,6 +184,13 @@ def prune_and_finetune(args: argparse.Namespace) -> Path:
     model.to(device)
 
     before_stats = _stage_stats(model, img_size)
+    prune_log_lines: list[str] = [
+        f"[{datetime.now().strftime('%F %T')}] prune.py started",
+        f"source_run   : {src_run} (ckpt={args.source_checkpoint})",
+        f"preset       : {args.preset} | s5={s5_r:.3f}, s4={s4_r:.3f}, s3={s3_r:.3f}, cv2={cv2_r:.3f}",
+        f"criterion    : {args.criterion} (calib_batches={args.calib_batches if args.criterion == 'taylor1' else 0})",
+        f"before       : params={before_stats['params']['full']:,} FLOPs={before_stats['gflops'].get('full', 0):.3f}G",
+    ]
     print(
         f"== 加载源模型: {src_run.name} ({args.source_checkpoint}) | "
         f"params={before_stats['params']['full']:,} FLOPs={before_stats['gflops'].get('full', 0):.3f}G",
@@ -233,6 +240,15 @@ def prune_and_finetune(args: argparse.Namespace) -> Path:
     p_after = after_stats["params"]["full"]
     f_before = before_stats["gflops"].get("full", 0.0)
     f_after = after_stats["gflops"].get("full", 0.0)
+    prune_summary_line = (
+        f"after        : params={p_after:,} ({p_after / p_before * 100:.1f}%, -{(1 - p_after / p_before) * 100:.1f}%) | "
+        f"FLOPs={f_after:.3f}G ({(f_after / f_before * 100) if f_before else 0:.1f}%)"
+    )
+    prune_log_lines.append(prune_summary_line)
+    for k in ("backbone.stage2", "backbone.stage3", "backbone.stage4", "backbone.stage5", "neck.c3k2_p4", "neck.c3k2_p2", "detect.cv2", "detect.cv3"):
+        pb = before_stats["params"].get(k, 0)
+        pa = after_stats["params"].get(k, 0)
+        prune_log_lines.append(f"  stage {k:15s}: params {pb:>9,} -> {pa:>9,} ({(pa / pb * 100) if pb else 0:5.1f}%)")
     print(
         f"   剪枝后: params={p_after:,} ({p_after / p_before * 100:.1f}%, -{(1 - p_after / p_before) * 100:.1f}%) | "
         f"FLOPs={f_after:.3f}G ({(f_after / f_before * 100) if f_before else 0:.1f}%)",
@@ -321,7 +337,12 @@ def prune_and_finetune(args: argparse.Namespace) -> Path:
                 "precision": float(m["precision"]),
                 "recall": float(m["recall"]),
             }
-            print(f"   zero-shot [{sp}] mAP50={m['map50']*100:.2f}% mAP50-95={m['map']*100:.2f}% P={m['precision']*100:.2f}% R={m['recall']*100:.2f}%", flush=True)
+            zero_shot_line = (
+                f"zero-shot [{sp}] mAP50={m['map50']*100:.2f}% mAP50-95={m['map']*100:.2f}% "
+                f"P={m['precision']*100:.2f}% R={m['recall']*100:.2f}%"
+            )
+            prune_log_lines.append(zero_shot_line)
+            print(f"   {zero_shot_line}", flush=True)
 
     prune_report = {
         "source_run_dir": str(src_run),
@@ -339,6 +360,8 @@ def prune_and_finetune(args: argparse.Namespace) -> Path:
     (recorder.run_dir / "prune_report.json").write_text(
         json.dumps(prune_report, ensure_ascii=False, indent=2), encoding="utf-8"
     )
+    prune_log_lines.append(f"finetune     : epochs={args.finetune_epochs}, lr={args.lr}, fast={args.fast}")
+    (recorder.run_dir / "prune.log").write_text("\n".join(prune_log_lines) + "\n", encoding="utf-8")
 
     del model
     if device.type == "cuda":
@@ -404,6 +427,8 @@ def prune_and_finetune(args: argparse.Namespace) -> Path:
                 heatmaps=False,
             )
 
+    with (recorder.run_dir / "prune.log").open("a", encoding="utf-8") as f:
+        f.write(f"[{datetime.now().strftime('%F %T')}] completed: {recorder.run_dir}\n")
     print(f"== 剪枝与恢复完成: {recorder.run_dir}", flush=True)
     return recorder.run_dir
 
