@@ -3,6 +3,7 @@
 [experiments]
 name = "{date}_001_YOLO11s_official_p2_lite5_clsgain_nwd_ctx_ca_boxdw_seed42_V1"
 description = "{date} | YOLO11s (official + P2 + Lite5 + cls2.0+NWD + cv3 MSContext+CoordAtt + cv2 dw) | seed=42 | Det_Fly | 100 epochs"
+runs_dir = "prunes"
 
 [model]
 arch = "yolo11"

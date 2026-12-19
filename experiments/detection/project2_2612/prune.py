@@ -59,6 +59,20 @@ def _resolve_data_dir(cfg: dict[str, Any], override: Path | None) -> Path:
     return raw.expanduser().resolve() if raw.is_absolute() else (ROOT / raw).resolve()
 
 
+def resolve_prune_runs_dir(src_cfg: dict[str, Any], prunes_dir: Path | None = None) -> str:
+    """将 ``runs`` 映射为独立根目录 ``prunes``（风格同 ``exports/``）。"""
+    if prunes_dir is not None:
+        p = prunes_dir.expanduser()
+        return str(p.resolve() if p.is_absolute() else p)
+    raw = str(src_cfg.get("experiments", {}).get("runs_dir", "runs"))
+    parts = list(Path(raw).parts)
+    for idx in range(len(parts) - 1, -1, -1):
+        if parts[idx] == "runs":
+            parts[idx] = "prunes"
+            return str(Path(*parts))
+    return "prunes"
+
+
 def _stage_stats(model: torch.nn.Module, img_size: int) -> dict[str, Any]:
     device = next(model.parameters()).device
     x = torch.zeros(1, 3, img_size, img_size, device=device)
@@ -132,6 +146,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--seed", type=int, default=None, help="微调随机种子（默认沿用源配置）")
     parser.add_argument("--tag", default=None, help="输出模型/目录自定义标签（默认沿用 preset）")
     parser.add_argument("--name", default=None, help="显式指定 run 名称")
+    parser.add_argument("--prunes-dir", type=Path, default=None, help="剪枝产出根目录（默认写入 prunes/，镜像 runs/）")
     parser.add_argument("--data-dir", type=Path, default=None, help="覆盖 dataset.data_dir")
     parser.add_argument("--device", default=None)
     parser.add_argument("--skip-zero-shot-eval", action="store_true", help="跳过剪枝后未微调的零样本评估")
@@ -239,6 +254,7 @@ def prune_and_finetune(args: argparse.Namespace) -> Path:
     today = datetime.now().strftime("%Y-%m-%d")
 
     cfg_new["dataset"]["data_dir"] = str(data_dir)
+    cfg_new["experiments"]["runs_dir"] = resolve_prune_runs_dir(src_cfg, getattr(args, "prunes_dir", None))
     cfg_new["model"]["display_name"] = new_display
     cfg_new["model"]["prune_spec"] = prune_spec
     cfg_new["hyperparameters"]["num_epochs"] = max(1, int(args.finetune_epochs))

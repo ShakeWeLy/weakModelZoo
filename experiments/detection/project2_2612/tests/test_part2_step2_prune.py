@@ -25,8 +25,8 @@ for _p in (str(PROJECT_DIR), str(ROOT)):
         sys.path.insert(0, _p)
 
 from analyze_cost import _resolve_target_specs  # noqa: E402
-from export import DecodeOnly, export_onnx  # noqa: E402
-from prune import prune_and_finetune  # noqa: E402
+from export import DecodeOnly, export_onnx, resolve_export_dir  # noqa: E402
+from prune import prune_and_finetune, resolve_prune_runs_dir  # noqa: E402
 from src.analysis import count_parameters  # noqa: E402
 from src.analysis.complexity import _estimate_flops  # noqa: E402
 from src.models.detection.YOLO.prune_yolo11 import (  # noqa: E402
@@ -126,10 +126,19 @@ def test_box_mode_flops_strictly_decrease() -> None:
 def test_box_mode_toml_configs_load_cleanly(variant_suffix: str) -> None:
     name = f"yolo11s_official_p2_lite5_clsgain_nwd_ctx_ca_{variant_suffix}_seed42"
     cfg = build_config(name)
+    assert cfg["experiments"].get("runs_dir") == "prunes"
     m = build_model(cfg, nc=1).eval()
     x = torch.zeros(1, 3, 320, 320)
     out, _ = m(x)
     assert out.shape[0] == 1 and out.shape[2] == 6
+
+
+def test_prunes_dir_and_export_mirroring(tmp_path: Path) -> None:
+    assert resolve_prune_runs_dir({"experiments": {"runs_dir": "runs"}}) == "prunes"
+    abs_runs = str(tmp_path / "runs")
+    assert resolve_prune_runs_dir({"experiments": {"runs_dir": abs_runs}}) == str(tmp_path / "prunes")
+    pruned_run = tmp_path / "project2_2612" / "prunes" / "ModelA" / "2026-12-19_001_Prune_V1"
+    assert resolve_export_dir(pruned_run) == (tmp_path / "project2_2612" / "exports" / "ModelA" / "2026-12-19_001_Prune_V1").resolve()
 
 
 @pytest.mark.parametrize("preset_name", tuple(PRUNE_PRESETS.keys()))
@@ -299,6 +308,7 @@ def test_end_to_end_prune_cli_and_finetune(tmp_path: Path) -> None:
             seed=42,
             tag=None,
             name=None,
+            prunes_dir=None,
             data_dir=data_dir,
             device="cpu",
             skip_zero_shot_eval=False,
@@ -307,6 +317,7 @@ def test_end_to_end_prune_cli_and_finetune(tmp_path: Path) -> None:
         )
     )
 
+    assert out_run.parents[1] == tmp_path / "prunes"
     assert (out_run / "prune_report.json").is_file()
     report = json.loads((out_run / "prune_report.json").read_text(encoding="utf-8"))
     assert report["param_keep_ratio"] < 0.75

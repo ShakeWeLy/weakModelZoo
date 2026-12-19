@@ -35,6 +35,9 @@ def test_resolve_export_dir_mirrors_runs(tmp_path: Path) -> None:
     exp_dir = resolve_export_dir(run_dir)
     assert exp_dir == (tmp_path / "project2_2612" / "exports" / "ModelA" / "2026-12-19_001_Run_V1").resolve()
 
+    prune_dir = tmp_path / "project2_2612" / "prunes" / "ModelA" / "2026-12-19_001_Prune_V1"
+    assert resolve_export_dir(prune_dir) == (tmp_path / "project2_2612" / "exports" / "ModelA" / "2026-12-19_001_Prune_V1").resolve()
+
     custom = tmp_path / "custom_out"
     assert resolve_export_dir(run_dir, custom) == custom.resolve()
 

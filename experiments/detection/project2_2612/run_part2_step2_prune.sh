@@ -10,13 +10,15 @@
 #   4. 自动汇总所有 Stage2 实验的 Params / GFLOPs / mAP@50 / <16px / FN 到 runs/part2_step2_summary.{csv,md}
 #
 # 完整终端日志自动保存至：
-#   experiments/detection/project2_2612/runs/logs/part2_step2_<时间戳>.log
-#   experiments/detection/project2_2612/runs/logs/latest_part2_step2.log
+#   experiments/detection/project2_2612/prunes/logs/part2_step2_<时间戳>.log
+#   experiments/detection/project2_2612/prunes/logs/latest_part2_step2.log
+# 所有剪枝与 box_mode 消融结果统一写入：
+#   experiments/detection/project2_2612/prunes/<Model>/<Run>/（与 runs/、exports/ 结构一致）
 #
 # 常用用法（仓库根目录）：
 #   # 默认：跑单测 + 路线 B 三个剪枝预设 (lite_p45 / compact_p45 / ultra_tiny) 各 50ep 微调
 #   nohup bash experiments/detection/project2_2612/run_part2_step2_prune.sh > /dev/null 2>&1 &
-#   tail -f experiments/detection/project2_2612/runs/logs/latest_part2_step2.log
+#   tail -f experiments/detection/project2_2612/prunes/logs/latest_part2_step2.log
 #
 #   # 快速 --fast 初筛全套（路线 A + 路线 B 约 4 个预设，适合 1~2 小时内摸底）
 #   FAST=1 RUN_BOX_ABLATIONS=1 FINETUNE_EPOCHS=30 PRESETS="box_half lite_p45 compact_p45 ultra_tiny" \
@@ -31,7 +33,10 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 cd "$ROOT"
 
 PROJ="experiments/detection/project2_2612"
-LOG_DIR="$PROJ/runs/logs"
+PRUNES_DIR="${PRUNES_DIR:-prunes}"
+PRUNES_ROOT="$PROJ/$PRUNES_DIR"
+[[ "$PRUNES_DIR" = /* ]] && PRUNES_ROOT="$PRUNES_DIR"
+LOG_DIR="$PRUNES_ROOT/logs"
 mkdir -p "$LOG_DIR"
 TS="$(date '+%Y%m%d_%H%M%S')"
 LOG_FILE="$LOG_DIR/part2_step2_${TS}.log"
@@ -93,7 +98,8 @@ EXPORT_ENGINES="${EXPORT_ENGINES:-fp16}"
 echo "============================================================"
 echo "Part II Step 2 (cv2 减负 + 分层保护剪枝) 开始: $(date '+%F %T')"
 echo "ROOT               : $ROOT"
-echo "LOG_FILE           : $ROOT/$LOG_FILE"
+echo "PRUNES_ROOT        : $PRUNES_ROOT"
+echo "LOG_FILE           : $LOG_FILE"
 echo "PYTHON_BIN         : $PYTHON_BIN"
 echo "DATA_DIR           : $DATA_DIR"
 echo "FAST               : $FAST"
@@ -135,7 +141,7 @@ if [[ "$RUN_BOX_ABLATIONS" == "1" ]]; then
     echo "============================================================"
     echo "[$(date '+%F %T')] 路线 A 训练: $mname (FAST=$FAST)"
     echo "============================================================"
-    TRAIN_ARGS=(-m "$mname" --set "dataset.data_dir=$DATA_DIR")
+    TRAIN_ARGS=(-m "$mname" --set "dataset.data_dir=$DATA_DIR" --set "experiments.runs_dir=$PRUNES_DIR")
     [[ "$FAST" == "1" ]] && TRAIN_ARGS+=(--fast)
     [[ -n "$BOX_EPOCHS" ]] && TRAIN_ARGS+=(--epochs "$BOX_EPOCHS")
     "$PYTHON_BIN" "$PROJ/train.py" "${TRAIN_ARGS[@]}"
@@ -169,6 +175,7 @@ if [[ "$RUN_PRUNE" == "1" ]]; then
         --calib-batch-size "$CALIB_BS"
         --finetune-epochs "$FINETUNE_EPOCHS"
         --lr "$FINETUNE_LR"
+        --prunes-dir "$PRUNES_ROOT"
         --data-dir "$DATA_DIR"
       )
       [[ "$FAST" == "1" ]] && PRUNE_ARGS+=(--fast)
@@ -177,8 +184,8 @@ if [[ "$RUN_PRUNE" == "1" ]]; then
       BEFORE_TS="$(date +%s)"
       "$PYTHON_BIN" "$PROJ/prune.py" "${PRUNE_ARGS[@]}"
 
-      # 查找最新产生的 run 目录用于可选 TensorRT 导出
-      LATEST_PRUNED="$("$PYTHON_BIN" - "$PROJ/runs" "$BEFORE_TS" << 'PYEOF'
+      # 查找最新产生的 prune 目录用于可选 TensorRT 导出
+      LATEST_PRUNED="$("$PYTHON_BIN" - "$PRUNES_ROOT" "$BEFORE_TS" << 'PYEOF'
 import sys
 from pathlib import Path
 
@@ -206,29 +213,31 @@ PYEOF
 fi
 
 # ------------------------------------------------------------
-# 汇总 Part II Step 2 剪枝与 box_mode 对比结果
+# 汇总 Part II Step 2 剪枝与 box_mode 对比结果（输出写入 prunes/）
 # ------------------------------------------------------------
 echo ""
-echo "== 汇总 Part II Step 2 实验总表 (runs/part2_step2_summary.{csv,md})"
-"$PYTHON_BIN" - << 'EOF'
-import csv, json
+echo "== 汇总 Part II Step 2 实验总表 ($PRUNES_ROOT/part2_step2_summary.{csv,md})"
+"$PYTHON_BIN" - "$PROJ/runs" "$PRUNES_ROOT" << 'EOF'
+import csv, json, sys
 from pathlib import Path
 
-runs_root = Path("experiments/detection/project2_2612/runs")
+runs_root = Path(sys.argv[1])
+prunes_root = Path(sys.argv[2])
 rows = []
 
-for sum_p in sorted(runs_root.glob("*/*/summary.json")):
+candidates = []
+for baseline in (
+    "YOLO11_official_p2_lite5_clsgain_nwd_ctx_ca",
+    "YOLO11_official_p2_lite5_clsgain_nwd_cv3w128",
+):
+    candidates.extend(sorted((runs_root / baseline).glob("*/summary.json")))
+candidates.extend(sorted(prunes_root.glob("*/*/summary.json")))
+
+for sum_p in candidates:
     run_dir = sum_p.parent
     group = run_dir.parent.name
     run_name = run_dir.name
-    is_step2 = (
-        "_prune_" in group
-        or "_boxhalf" in group
-        or "_boxdw" in group
-        or group in ("YOLO11_official_p2_lite5_clsgain_nwd_ctx_ca", "YOLO11_official_p2_lite5_clsgain_nwd_cv3w128")
-    )
-    if not is_step2:
-        continue
+    source_root = "runs" if run_dir.parents[1] == runs_root else "prunes"
 
     s = json.loads(sum_p.read_text(encoding="utf-8"))
     if s.get("status") != "completed":
@@ -262,6 +271,7 @@ for sum_p in sorted(runs_root.glob("*/*/summary.json")):
         fn_cnt = fd.get("total_fn", fd.get("fn_count", "-"))
 
     rows.append({
+        "root": source_root,
         "model_group": group,
         "run_name": run_name,
         "params_m": params_m,
@@ -274,7 +284,7 @@ for sum_p in sorted(runs_root.glob("*/*/summary.json")):
     })
 
 if rows:
-    csv_out = runs_root / "part2_step2_summary.csv"
+    csv_out = prunes_root / "part2_step2_summary.csv"
     with csv_out.open("w", newline="", encoding="utf-8-sig") as f:
         w = csv.DictWriter(f, fieldnames=list(rows[0].keys()))
         w.writeheader()
@@ -283,15 +293,15 @@ if rows:
     md_lines = [
         "# Part II Step 2 结构剪枝与 Detect/cv2 减负实验汇总",
         "",
-        "| 模型组 | Run | Params(M) | FLOPs(G) | Torch(ms) | mAP@0.5 | mAP@50:95 | `<16px` 召回 | FN |",
-        "|---|---|---:|---:|---:|---:|---:|---:|---:|",
+        "| 目录 | 模型组 | Run | Params(M) | FLOPs(G) | Torch(ms) | mAP@0.5 | mAP@50:95 | `<16px` 召回 | FN |",
+        "|---|---|---|---:|---:|---:|---:|---:|---:|---:|",
     ]
     for r in rows:
         md_lines.append(
-            f"| `{r['model_group']}` | `{r['run_name']}` | {r['params_m']} | {r['gflops']} | {r['torch_ms']} | "
+            f"| `{r['root']}` | `{r['model_group']}` | `{r['run_name']}` | {r['params_m']} | {r['gflops']} | {r['torch_ms']} | "
             f"{r['map50_pct']}% | {r['map50_95_pct']}% | {r['tiny_recall']} | {r['fn_count']} |"
         )
-    md_out = runs_root / "part2_step2_summary.md"
+    md_out = prunes_root / "part2_step2_summary.md"
     md_out.write_text("\n".join(md_lines) + "\n", encoding="utf-8")
     print(f"已生成汇总:\n  {csv_out}\n  {md_out}")
 EOF
@@ -299,5 +309,5 @@ EOF
 cp "$LOG_FILE" "$LATEST_LOG" 2>/dev/null || true
 echo "============================================================"
 echo "Part II Step 2 全部完成: $(date '+%F %T')"
-echo "完整日志: $ROOT/$LOG_FILE"
+echo "完整日志: $LOG_FILE"
 echo "============================================================"
