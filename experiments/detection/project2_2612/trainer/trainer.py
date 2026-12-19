@@ -110,6 +110,16 @@ class Trainer:
                                      pin_memory=self._pin_memory)
 
         self.model = build_model(cfg, self.nc).to(device)
+        init_ckpt = tr.get("init_checkpoint")
+        if init_ckpt:
+            init_path = Path(str(init_ckpt)).expanduser()
+            if not init_path.is_absolute():
+                init_path = (ROOT / init_path).resolve()
+            if not init_path.is_file():
+                raise FileNotFoundError(f"未找到 train.init_checkpoint: {init_path}")
+            init_data = torch.load(init_path, map_location=device, weights_only=False)
+            self.model.load_state_dict(init_data["model"])
+            self.log.info(f"[init] 已从 {init_path} 加载初始化权重（用于剪枝/微调恢复）")
         self.criterion = build_criterion(cfg, self.model, self.img_size).to(device)
         self.loss_names = tuple(getattr(self.criterion, "item_names", ("box", "obj", "cls")))
         self.optimizer = build_optimizer(hp, self.model)

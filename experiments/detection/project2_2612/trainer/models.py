@@ -44,7 +44,13 @@ def build_model(cfg: Mapping[str, Any], nc: int) -> nn.Module:
     if arch not in MODEL_ARCHS:
         raise ValueError(f"未知 arch: {arch}（可选 {', '.join(MODEL_ARCHS)}）")
     params = dict(model_cfg.get("params", {}))
-    return MODEL_ARCHS[arch](nc=nc, **params)
+    model = MODEL_ARCHS[arch](nc=nc, **params)
+    prune_spec = model_cfg.get("prune_spec")
+    if prune_spec:
+        from src.models.detection.YOLO.prune_yolo11 import apply_prune_spec
+
+        apply_prune_spec(model, prune_spec)
+    return model
 
 
 def count_parameters(model: nn.Module) -> int:

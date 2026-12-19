@@ -193,12 +193,19 @@ def _detect_branch_specs(model: nn.Module, modules: dict[str, nn.Module]) -> lis
     for idx, scale in enumerate(scale_labels):
         b2 = f"detect.cv2.{idx}"
         if b2 in modules:
-            specs.extend([
-                (f"Detect/cv2.{idx} (Box {scale})", b2, "block", "detect.cv2"),
-                (f"Detect/cv2.{idx}.0 (Conv3x3)", f"{b2}.0", "leaf", b2),
-                (f"Detect/cv2.{idx}.1 (Conv3x3)", f"{b2}.1", "leaf", b2),
-                (f"Detect/cv2.{idx}.2 (Conv1x1)", f"{b2}.2", "leaf", b2),
-            ])
+            specs.append((f"Detect/cv2.{idx} (Box {scale})", b2, "block", "detect.cv2"))
+            for layer_idx in (0, 1):
+                l_path = f"{b2}.{layer_idx}"
+                if f"{l_path}.0" in modules and f"{l_path}.1" in modules:
+                    specs.extend([
+                        (f"Detect/cv2.{idx}.{layer_idx} (DW+PW)", l_path, "subblock", b2),
+                        (f"Detect/cv2.{idx}.{layer_idx}.0 (DWConv3x3)", f"{l_path}.0", "leaf", l_path),
+                        (f"Detect/cv2.{idx}.{layer_idx}.1 (PWConv1x1)", f"{l_path}.1", "leaf", l_path),
+                    ])
+                elif l_path in modules:
+                    specs.append((f"Detect/cv2.{idx}.{layer_idx} (Conv3x3)", l_path, "leaf", b2))
+            if f"{b2}.2" in modules:
+                specs.append((f"Detect/cv2.{idx}.2 (Conv1x1)", f"{b2}.2", "leaf", b2))
     for idx, scale in enumerate(scale_labels):
         b_path = f"detect.cv3.{idx}"
         if b_path not in modules:

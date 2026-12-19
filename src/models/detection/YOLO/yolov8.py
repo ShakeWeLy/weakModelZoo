@@ -312,6 +312,31 @@ def _normalize_cls_context_mode(cls_context: bool | str) -> str:
     )
 
 
+BOX_MODES = ("std", "half", "dw", "dw_half")
+
+
+def _normalize_box_mode(box_mode: str | None) -> str:
+    if box_mode is None:
+        return "std"
+    mode = str(box_mode).strip().lower()
+    if mode in ("", "false", "none", "default"):
+        return "std"
+    if mode not in BOX_MODES:
+        raise ValueError(f"未知 box_mode: {box_mode}（可选 {', '.join(BOX_MODES)}）")
+    return mode
+
+
+def _build_cv2_branch(in_ch: int, c_mid: int, reg_max: int, box_mode: str) -> nn.Sequential:
+    dw = box_mode in ("dw", "dw_half")
+    if dw:
+        b0: nn.Module = nn.Sequential(DWConv(in_ch, in_ch, 3), Conv(in_ch, c_mid, 1))
+        b1: nn.Module = nn.Sequential(DWConv(c_mid, c_mid, 3), Conv(c_mid, c_mid, 1))
+    else:
+        b0 = Conv(in_ch, c_mid, 3)
+        b1 = Conv(c_mid, c_mid, 3)
+    return nn.Sequential(b0, b1, nn.Conv2d(c_mid, 4 * reg_max, 1))
+
+
 class Detect(nn.Module):
     """Anchor-Free 检测头：框分支 (4*reg_max) + 分类分支 (nc)，无 objectness。"""
 
@@ -325,6 +350,7 @@ class Detect(nn.Module):
         cls_min_ch: int | None = None,
         task_interact: bool | str = False,
         cls_context: bool | str = False,
+        box_mode: str = "std",
     ) -> None:
         super().__init__()
         self.nc = nc
@@ -335,6 +361,7 @@ class Detect(nn.Module):
         self.task_interact = self.task_interact_mode != "none"
         self.cls_context_mode = _normalize_cls_context_mode(cls_context)
         self.cls_context = self.cls_context_mode != "none"
+        self.box_mode = _normalize_box_mode(box_mode)
         if len(strides) != self.nl:
             raise ValueError("ch / strides 尺度数需一致")
         if cls_min_ch is not None and int(cls_min_ch) <= 0:
@@ -342,9 +369,10 @@ class Detect(nn.Module):
         self.register_buffer("stride", torch.tensor(strides, dtype=torch.float32))
 
         c2 = max(16, ch[0] // 4, reg_max * 4)
+        c2_mid = max(16, c2 // 2) if self.box_mode in ("half", "dw_half") else c2
         c3 = max(ch[0], min(nc, 100), 0 if cls_min_ch is None else int(cls_min_ch))
         self.cv2 = nn.ModuleList(
-            nn.Sequential(Conv(x, c2, 3), Conv(c2, c2, 3), nn.Conv2d(c2, 4 * reg_max, 1)) for x in ch
+            _build_cv2_branch(x, c2_mid, reg_max, self.box_mode) for x in ch
         )
         if dw_cls:
             mode = self.cls_context_mode
@@ -376,11 +404,11 @@ class Detect(nn.Module):
             )
         if self.task_interact_mode == "detach":
             self.interact: nn.ModuleList | None = nn.ModuleList(
-                TaskInteractBlock(c2, c3, detach_box=True, use_channel_mod=False, init_gamma=0.02)
+                TaskInteractBlock(c2_mid, c3, detach_box=True, use_channel_mod=False, init_gamma=0.02)
                 for _ in ch
             )
         elif self.task_interact_mode == "v1":
-            self.interact = nn.ModuleList(TaskInteractBlock(c2, c3) for _ in ch)
+            self.interact = nn.ModuleList(TaskInteractBlock(c2_mid, c3) for _ in ch)
         else:
             self.interact = None
         self.dfl = DFL(reg_max) if reg_max > 1 else nn.Identity()
