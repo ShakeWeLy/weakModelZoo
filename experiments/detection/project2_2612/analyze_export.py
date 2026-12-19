@@ -142,9 +142,15 @@ def _run_ort_batch(
 
 
 def _det_parity_metrics(ref_pred: torch.Tensor, got_pred: torch.Tensor, conf_thres: float = 0.25, iou_thres: float = 0.6) -> dict[str, float]:
-    """比较单个样本原始输出经 NMS 后的框数、最高置信度差与匹配 IoU。"""
-    det_ref = non_max_suppression(ref_pred.float().cpu(), conf_thres, iou_thres, 300)[0]
-    det_got = non_max_suppression(got_pred.float().cpu(), conf_thres, iou_thres, 300)[0]
+    """比较单个样本原始输出经 NMS 后的框数、最高置信度差与匹配 IoU（兼容 2D/3D 输入）。"""
+    ref_b = ref_pred.float().cpu()
+    if ref_b.ndim == 2:
+        ref_b = ref_b.unsqueeze(0)
+    got_b = got_pred.float().cpu()
+    if got_b.ndim == 2:
+        got_b = got_b.unsqueeze(0)
+    det_ref = non_max_suppression(ref_b, conf_thres, iou_thres, 300)[0]
+    det_got = non_max_suppression(got_b, conf_thres, iou_thres, 300)[0]
     n_ref = int(det_ref.shape[0])
     n_got = int(det_got.shape[0])
     top_conf_ref = float(det_ref[0, 4].item()) if n_ref > 0 else 0.0
@@ -169,6 +175,157 @@ def _det_parity_metrics(ref_pred: torch.Tensor, got_pred: torch.Tensor, conf_thr
     }
 
 
+class _StreamingBackendEvaluator:
+    """流式后端评估器：逐张图像在线更新 mAP / 小目标召回 / 五类 FN，仅占常量级内存。"""
+
+    def __init__(
+        self,
+        *,
+        img_size: int,
+        names: Sequence[str],
+        eval_conf: float = 0.001,
+        conf_thres: float = 0.25,
+        iou_thres: float = 0.6,
+        match_iou: float = 0.5,
+        near_iou: float = 0.1,
+        max_det: int = 300,
+        tiny_thres: float = 16.0,
+        small_thres: float = 32.0,
+    ) -> None:
+        self.img_size = int(img_size)
+        self.names = list(names)
+        self.eval_conf = float(eval_conf)
+        self.conf_thres = float(conf_thres)
+        self.iou_thres = float(iou_thres)
+        self.match_iou = float(match_iou)
+        self.near_iou = float(near_iou)
+        self.max_det = int(max_det)
+        self.tiny_thres = float(tiny_thres)
+        self.small_thres = float(small_thres)
+        self.iouv_cpu = torch.linspace(0.5, 0.95, 10)
+        self.stats: list[tuple[np.ndarray, ...]] = []
+        self.fn_counts = {k: 0 for k in CAUSE_KEYS}
+        self.num_images = 0
+        self.tp_total = 0
+        self.fp_total = 0
+        self.gt_total = 0
+        self.tiny_gt = 0
+        self.tiny_tp = 0
+        self.small_gt = 0
+        self.small_tp = 0
+
+    def update(self, pred_raw: torch.Tensor, labels: torch.Tensor) -> None:
+        pred_b = pred_raw.float()
+        if pred_b.ndim == 2:
+            pred_b = pred_b.unsqueeze(0)
+        self.num_images += 1
+
+        if labels.numel():
+            gt_cls = labels[:, 0].cpu()
+            gt_xyxy = xywh2xyxy(labels[:, 1:5].cpu()) * self.img_size
+        else:
+            gt_cls = torch.zeros(0, dtype=torch.float32)
+            gt_xyxy = torch.zeros((0, 4), dtype=torch.float32)
+        gt_sides = _equiv_sides(gt_xyxy) if gt_xyxy.numel() else torch.zeros(0)
+
+        # 在 pred_b 所在设备（如 CUDA）上直接做 NMS，再将极少量获胜框拷回 CPU
+        det_eval = non_max_suppression(pred_b, self.eval_conf, self.iou_thres, self.max_det)[0].cpu()
+        correct = process_batch(det_eval, gt_xyxy, gt_cls, self.iouv_cpu)
+        self.stats.append((
+            correct.numpy(),
+            det_eval[:, 4].numpy(),
+            det_eval[:, 5].numpy(),
+            gt_cls.numpy(),
+        ))
+
+        det_high = det_eval[det_eval[:, 4] > self.conf_thres]
+        det_low = det_eval
+
+        gt_n = int(gt_xyxy.shape[0])
+        self.gt_total += gt_n
+        if gt_n == 0:
+            self.fp_total += int(det_high.shape[0])
+            return
+
+        det_matches = process_batch(det_high, gt_xyxy, gt_cls, torch.tensor([self.match_iou]))[:, 0]
+        tp_img = int(det_matches.sum().item())
+        self.tp_total += tp_img
+        self.fp_total += int(det_high.shape[0]) - tp_img
+
+        gt_matched = torch.zeros(gt_n, dtype=torch.bool)
+        if det_high.shape[0] > 0:
+            order = det_high[:, 4].argsort(descending=True)
+            ious = box_iou(det_high[order, :4], gt_xyxy)
+            for di_ord in range(order.shape[0]):
+                di_cls = int(det_high[order[di_ord], 5].item())
+                best_g = -1
+                best_iou = self.match_iou
+                for gi in range(gt_n):
+                    if gt_matched[gi] or int(gt_cls[gi].item()) != di_cls:
+                        continue
+                    v = float(ious[di_ord, gi].item())
+                    if v >= best_iou:
+                        best_iou = v
+                        best_g = gi
+                if best_g >= 0:
+                    gt_matched[best_g] = True
+
+        for gi in range(gt_n):
+            side = float(gt_sides[gi].item())
+            if side < self.tiny_thres:
+                self.tiny_gt += 1
+                if gt_matched[gi]:
+                    self.tiny_tp += 1
+            if side < self.small_thres:
+                self.small_gt += 1
+                if gt_matched[gi]:
+                    self.small_tp += 1
+
+        if not gt_matched.all():
+            pred_cpu = pred_b[0].cpu()
+            raw_xyxy = xywh2xyxy(pred_cpu[:, :4])
+            raw_scores = pred_cpu[:, 4:5] * pred_cpu[:, 5:]
+            for gi in range(gt_n):
+                if gt_matched[gi]:
+                    continue
+                info = _classify_fn_gt(
+                    gt_xyxy[gi],
+                    int(gt_cls[gi].item()),
+                    det_high,
+                    det_low,
+                    raw_xyxy,
+                    raw_scores,
+                    conf_thres=self.conf_thres,
+                    match_iou=self.match_iou,
+                    near_iou=self.near_iou,
+                )
+                self.fn_counts[info["cause"]] += 1
+
+    def finalize(self) -> dict[str, Any]:
+        ap_summary = summarize_stats(self.stats, self.names, with_curves=False)
+        total_fn = int(self.gt_total - self.tp_total)
+        return {
+            "num_images": self.num_images,
+            "total_gt": self.gt_total,
+            "map50": float(ap_summary["map50"]),
+            "map": float(ap_summary["map"]),
+            "precision": float(ap_summary["precision"]),
+            "recall": float(ap_summary["recall"]),
+            "tp_at_conf": self.tp_total,
+            "fp_at_conf": self.fp_total,
+            "fn_at_conf": total_fn,
+            "precision_at_conf": float(self.tp_total / max(self.tp_total + self.fp_total, 1)),
+            "recall_at_conf": float(self.tp_total / max(self.gt_total, 1)),
+            "tiny_gt": self.tiny_gt,
+            "tiny_tp": self.tiny_tp,
+            "tiny_recall": float(self.tiny_tp / max(self.tiny_gt, 1)),
+            "small_gt": self.small_gt,
+            "small_tp": self.small_tp,
+            "small_recall": float(self.small_tp / max(self.small_gt, 1)),
+            "fn_breakdown": dict(self.fn_counts),
+        }
+
+
 def compute_eval_parity_metrics(
     preds_by_image: Sequence[torch.Tensor],
     dataset: YoloDetDataset,
@@ -185,122 +342,21 @@ def compute_eval_parity_metrics(
     small_thres: float = 32.0,
 ) -> dict[str, Any]:
     """基于任意后端预测张量序列 ``[(N,5+nc), ...]`` 计算完整 mAP、极小目标召回与五类 FN 归因。"""
-    iouv = torch.linspace(0.5, 0.95, 10)
-    stats: list[tuple[np.ndarray, ...]] = []
-    fn_counts = {k: 0 for k in CAUSE_KEYS}
-    tp_total = 0
-    fp_total = 0
-    gt_total = 0
-    tiny_gt = 0
-    tiny_tp = 0
-    small_gt = 0
-    small_tp = 0
-
+    acc = _StreamingBackendEvaluator(
+        img_size=img_size,
+        names=names,
+        eval_conf=eval_conf,
+        conf_thres=conf_thres,
+        iou_thres=iou_thres,
+        match_iou=match_iou,
+        near_iou=near_iou,
+        max_det=max_det,
+        tiny_thres=tiny_thres,
+        small_thres=small_thres,
+    )
     for pred_1, (_img_t, labels) in zip(preds_by_image, dataset):
-        pred_b = pred_1.float().cpu().unsqueeze(0) if pred_1.ndim == 2 else pred_1.float().cpu()
-        if labels.numel():
-            gt_cls = labels[:, 0]
-            gt_xyxy = xywh2xyxy(labels[:, 1:5]) * img_size
-        else:
-            gt_cls = torch.zeros(0, dtype=torch.float32)
-            gt_xyxy = torch.zeros((0, 4), dtype=torch.float32)
-        gt_sides = _equiv_sides(gt_xyxy) if gt_xyxy.numel() else torch.zeros(0)
-
-        # mAP evaluation at eval_conf
-        det_eval = non_max_suppression(pred_b, eval_conf, iou_thres, max_det)[0]
-        correct = process_batch(det_eval, gt_xyxy, gt_cls, iouv)
-        stats.append((
-            correct.cpu().numpy(),
-            det_eval[:, 4].cpu().numpy(),
-            det_eval[:, 5].cpu().numpy(),
-            gt_cls.cpu().numpy(),
-        ))
-
-        # Operating-point TP/FP/FN & scale recall at conf_thres
-        det_high = non_max_suppression(pred_b, conf_thres, iou_thres, max_det)[0]
-        det_low = non_max_suppression(pred_b, eval_conf, iou_thres, max_det)[0]
-
-        gt_n = int(gt_xyxy.shape[0])
-        gt_total += gt_n
-        if gt_n == 0:
-            fp_total += int(det_high.shape[0])
-            continue
-
-        det_matches = process_batch(det_high, gt_xyxy, gt_cls, torch.tensor([match_iou]))[:, 0]
-        tp_img = int(det_matches.sum().item())
-        tp_total += tp_img
-        fp_total += int(det_high.shape[0]) - tp_img
-
-        # Match GT flags greedily by confidence
-        gt_matched = torch.zeros(gt_n, dtype=torch.bool)
-        if det_high.shape[0] > 0 and gt_n > 0:
-            order = det_high[:, 4].argsort(descending=True)
-            ious = box_iou(det_high[order, :4], gt_xyxy)
-            for di_ord in range(order.shape[0]):
-                di_cls = int(det_high[order[di_ord], 5].item())
-                best_g = -1
-                best_iou = match_iou
-                for gi in range(gt_n):
-                    if gt_matched[gi] or int(gt_cls[gi].item()) != di_cls:
-                        continue
-                    v = float(ious[di_ord, gi].item())
-                    if v >= best_iou:
-                        best_iou = v
-                        best_g = gi
-                if best_g >= 0:
-                    gt_matched[best_g] = True
-
-        for gi in range(gt_n):
-            side = float(gt_sides[gi].item())
-            if side < tiny_thres:
-                tiny_gt += 1
-                if gt_matched[gi]:
-                    tiny_tp += 1
-            if side < small_thres:
-                small_gt += 1
-                if gt_matched[gi]:
-                    small_tp += 1
-
-        raw_xyxy = xywh2xyxy(pred_b[0, :, :4])
-        raw_scores = pred_b[0, :, 4:5] * pred_b[0, :, 5:]
-        for gi in range(gt_n):
-            if gt_matched[gi]:
-                continue
-            info = _classify_fn_gt(
-                gt_xyxy[gi],
-                int(gt_cls[gi].item()),
-                det_high,
-                det_low,
-                raw_xyxy,
-                raw_scores,
-                conf_thres=conf_thres,
-                match_iou=match_iou,
-                near_iou=near_iou,
-            )
-            fn_counts[info["cause"]] += 1
-
-    ap_summary = summarize_stats(stats, names, with_curves=False)
-    total_fn = int(gt_total - tp_total)
-    return {
-        "num_images": len(dataset),
-        "total_gt": gt_total,
-        "map50": float(ap_summary["map50"]),
-        "map": float(ap_summary["map"]),
-        "precision": float(ap_summary["precision"]),
-        "recall": float(ap_summary["recall"]),
-        "tp_at_conf": tp_total,
-        "fp_at_conf": fp_total,
-        "fn_at_conf": total_fn,
-        "precision_at_conf": float(tp_total / max(tp_total + fp_total, 1)),
-        "recall_at_conf": float(tp_total / max(gt_total, 1)),
-        "tiny_gt": tiny_gt,
-        "tiny_tp": tiny_tp,
-        "tiny_recall": float(tiny_tp / max(tiny_gt, 1)),
-        "small_gt": small_gt,
-        "small_tp": small_tp,
-        "small_recall": float(small_tp / max(small_gt, 1)),
-        "fn_breakdown": fn_counts,
-    }
+        acc.update(pred_1, labels)
+    return acc.finalize()
 
 
 def _plot_export_comparison(
@@ -383,8 +439,8 @@ def _save_comparison_vis(
     vis_dir: Path,
     dataset: YoloDetDataset,
     sample_indices: Sequence[int],
-    preds_ref: Sequence[torch.Tensor],
-    preds_cmp: Sequence[torch.Tensor],
+    preds_ref: Any,
+    preds_cmp: Any,
     *,
     cmp_label: str,
     img_size: int,
@@ -398,8 +454,14 @@ def _save_comparison_vis(
         img_t, labels = dataset[idx]
         gt = xywh2xyxy(labels[:, 1:5]).numpy() * img_size if labels.numel() else np.zeros((0, 4), dtype=np.float32)
         bgr = cv2.cvtColor(np.ascontiguousarray(img_t.permute(1, 2, 0).numpy()), cv2.COLOR_RGB2BGR)
-        det_ref = non_max_suppression(preds_ref[idx].unsqueeze(0), conf_thres, iou_thres, 300)[0].cpu().numpy()
-        det_cmp = non_max_suppression(preds_cmp[idx].unsqueeze(0), conf_thres, iou_thres, 300)[0].cpu().numpy()
+        p_ref = preds_ref[idx].float().cpu()
+        p_cmp = preds_cmp[idx].float().cpu()
+        if p_ref.ndim == 2:
+            p_ref = p_ref.unsqueeze(0)
+        if p_cmp.ndim == 2:
+            p_cmp = p_cmp.unsqueeze(0)
+        det_ref = non_max_suppression(p_ref, conf_thres, iou_thres, 300)[0].numpy()
+        det_cmp = non_max_suppression(p_cmp, conf_thres, iou_thres, 300)[0].numpy()
         left = render_detections(bgr.copy(), gt, det_ref, names, conf_thres)
         right = render_detections(bgr.copy(), gt, det_cmp, names, conf_thres)
         cv2.putText(left, "PyTorch FP32", (10, 24), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 255), 2)
@@ -477,25 +539,25 @@ def analyze_export(args: argparse.Namespace) -> Path:
     rng = random.Random(args.seed)
     parity_indices = sorted(rng.sample(range(n_imgs), min(args.parity_samples, n_imgs))) if n_imgs else []
 
-    # 准备后端 runners
+    # 准备后端 runners（保留原设备输出以加速 GPU NMS，同时支持样本核对时拷贝到 CPU）
     model = model.to(device).eval()
     backends: dict[str, Callable[[torch.Tensor], torch.Tensor]] = {}
 
     @torch.no_grad()
-    def _run_torch_fp32(x: torch.Tensor) -> torch.Tensor:
+    def _run_torch_fp32_dev(x: torch.Tensor) -> torch.Tensor:
         out, _ = model(x)
-        return out.float().cpu()
+        return out.float()
 
-    backends["torch_fp32"] = _run_torch_fp32
+    backends["torch_fp32"] = _run_torch_fp32_dev
 
     if device.type == "cuda":
         @torch.no_grad()
-        def _run_torch_fp16(x: torch.Tensor) -> torch.Tensor:
+        def _run_torch_fp16_dev(x: torch.Tensor) -> torch.Tensor:
             with torch.autocast("cuda", dtype=torch.float16):
                 out, _ = model(x)
-            return out.float().cpu()
+            return out.float()
 
-        backends["torch_fp16"] = _run_torch_fp16
+        backends["torch_fp16"] = _run_torch_fp16_dev
 
     trt_runners: dict[str, TRTRunner] = {}
     if device.type == "cuda":
@@ -504,21 +566,21 @@ def analyze_export(args: argparse.Namespace) -> Path:
             if plan_path.is_file():
                 runner = TRTRunner(plan_path.read_bytes())
                 trt_runners[prec] = runner
-                backends[f"trt_{prec}"] = lambda x, r=runner: r.infer_gpu(x).cpu()
+                backends[f"trt_{prec}"] = lambda x, r=runner: r.infer_gpu(x)
 
     # 2. 真实样本数值与检测一致性审计
     print(f"== [2/4] 真实样本一致性审计 (samples={len(parity_indices)})", flush=True)
     sample_tensors = [ds[i][0].float() / 255.0 for i in parity_indices]
     sample_batch_np = np.stack([t.numpy() for t in sample_tensors], axis=0) if sample_tensors else np.zeros((0, 3, img_size, img_size), dtype=np.float32)
 
-    ref_sample_preds = [_run_torch_fp32(t.unsqueeze(0).to(device))[0] for t in sample_tensors]
+    ref_sample_preds = [_run_torch_fp32_dev(t.unsqueeze(0).to(device))[0].cpu() for t in sample_tensors]
     parity_rows: list[dict[str, Any]] = []
     parity_summary: dict[str, Any] = {}
 
     for bname, fn in backends.items():
         if bname == "torch_fp32":
             continue
-        b_preds = [fn(t.unsqueeze(0).to(device))[0] for t in sample_tensors]
+        b_preds = [fn(t.unsqueeze(0).to(device))[0].cpu() for t in sample_tensors]
         _collect_parity_rows(bname, parity_indices, ref_sample_preds, b_preds, full_ds, parity_rows, parity_summary, args)
 
     ort_lat_meta: dict[str, Any] | None = None
@@ -592,10 +654,10 @@ def analyze_export(args: argparse.Namespace) -> Path:
     else:
         ts = []
         for _ in range(5):
-            _run_torch_fp32(x_bench)
+            _run_torch_fp32_dev(x_bench)
         for _ in range(20):
             t0 = time.perf_counter()
-            _run_torch_fp32(x_bench)
+            _run_torch_fp32_dev(x_bench)
             ts.append((time.perf_counter() - t0) * 1000.0)
         arr = np.asarray(ts, dtype=np.float64)
         torch_base_ms = float(arr.mean())
@@ -628,39 +690,66 @@ def analyze_export(args: argparse.Namespace) -> Path:
     if latency_rows:
         _write_csv(analysis_dir / "latency_comparison.csv", list(latency_rows[0].keys()), latency_rows)
 
-    # 4. 全量数据集端到端精度与极小目标/FN 对齐评估
+    # 4. 流式全量数据集端到端精度与极小目标/FN 对齐评估（常量内存，GPU NMS 加速）
     print(f"== [4/4] 数据集精度对齐评估 ({args.split}, images={n_imgs})", flush=True)
-    eval_backends: dict[str, list[torch.Tensor]] = {b: [] for b in backends}
-    all_imgs_np: list[np.ndarray] = []
-
-    loader = DataLoader(ds, batch_size=1, shuffle=False, num_workers=0, collate_fn=collate_fn)
-    with torch.no_grad():
-        for imgs, _targets in loader:
-            x_norm = imgs.to(device).float() / 255.0
-            if args.include_ort:
-                all_imgs_np.append((imgs.float() / 255.0).numpy()[0])
-            for bname, fn in backends.items():
-                eval_backends[bname].append(fn(x_norm)[0])
-
-    if args.include_ort and all_imgs_np and args.ort_python.exists():
-        ort_all, _ = _run_ort_batch(onnx_path, np.stack(all_imgs_np, axis=0), args.ort_python, warm=5, iters=10)
-        eval_backends["onnxruntime_cpu"] = [torch.from_numpy(ort_all[i]) for i in range(ort_all.shape[0])]
-
-    eval_rows: list[dict[str, Any]] = []
-    eval_detail: dict[str, Any] = {}
-    ref_eval: dict[str, Any] | None = None
-    eval_sub_ds = [ds[i] for i in range(n_imgs)]
-
-    for bname, preds in eval_backends.items():
-        m = compute_eval_parity_metrics(
-            preds,
-            eval_sub_ds,  # type: ignore[arg-type]
+    vis_indices = [i for i in parity_indices[: args.vis_num]] if args.vis_num > 0 else []
+    vis_index_set = set(vis_indices)
+    evaluators: dict[str, _StreamingBackendEvaluator] = {
+        b: _StreamingBackendEvaluator(
             img_size=img_size,
             names=names,
             eval_conf=args.eval_conf,
             conf_thres=args.conf,
             iou_thres=args.iou,
         )
+        for b in backends
+    }
+    vis_preds_cache: dict[str, dict[int, torch.Tensor]] = {b: {} for b in backends}
+    all_imgs_np: list[np.ndarray] = []
+
+    loader = DataLoader(ds, batch_size=1, shuffle=False, num_workers=0, collate_fn=collate_fn)
+    t_eval0 = time.time()
+    with torch.no_grad():
+        for img_idx, (imgs, targets) in enumerate(loader):
+            x_norm = imgs.to(device).float() / 255.0
+            labels_1 = targets[:, 1:] if targets.numel() else torch.zeros((0, 5), dtype=torch.float32)
+            if args.include_ort:
+                all_imgs_np.append((imgs.float() / 255.0).numpy()[0])
+            for bname, fn in backends.items():
+                pred_raw = fn(x_norm)[0]
+                evaluators[bname].update(pred_raw, labels_1)
+                if img_idx in vis_index_set:
+                    vis_preds_cache[bname][img_idx] = pred_raw.cpu()
+            if n_imgs >= 300 and (img_idx + 1) % 300 == 0:
+                print(
+                    f"   eval progress: {img_idx + 1}/{n_imgs} ({time.time() - t_eval0:.1f}s)",
+                    flush=True,
+                )
+
+    if args.include_ort and all_imgs_np and args.ort_python.exists():
+        ort_all, _ = _run_ort_batch(onnx_path, np.stack(all_imgs_np, axis=0), args.ort_python, warm=5, iters=10)
+        ort_eval = _StreamingBackendEvaluator(
+            img_size=img_size,
+            names=names,
+            eval_conf=args.eval_conf,
+            conf_thres=args.conf,
+            iou_thres=args.iou,
+        )
+        vis_preds_cache["onnxruntime_cpu"] = {}
+        for img_idx, (_imgs, targets) in enumerate(loader):
+            labels_1 = targets[:, 1:] if targets.numel() else torch.zeros((0, 5), dtype=torch.float32)
+            pred_t = torch.from_numpy(ort_all[img_idx])
+            ort_eval.update(pred_t, labels_1)
+            if img_idx in vis_index_set:
+                vis_preds_cache["onnxruntime_cpu"][img_idx] = pred_t
+        evaluators["onnxruntime_cpu"] = ort_eval
+
+    eval_rows: list[dict[str, Any]] = []
+    eval_detail: dict[str, Any] = {}
+    ref_eval: dict[str, Any] | None = None
+
+    for bname, acc in evaluators.items():
+        m = acc.finalize()
         if bname == "torch_fp32":
             ref_eval = m
         eval_detail[bname] = m
@@ -701,16 +790,15 @@ def analyze_export(args: argparse.Namespace) -> Path:
 
     _plot_export_comparison(analysis_dir / "export_backend_comparison.png", latency_rows, eval_rows, onnx_meta)
 
-    cmp_key = "trt_fp16" if "trt_fp16" in eval_backends else ("trt_fp32" if "trt_fp32" in eval_backends else ("onnxruntime_cpu" if "onnxruntime_cpu" in eval_backends else "torch_fp32"))
-    vis_indices = [i for i in parity_indices[: args.vis_num]] if args.vis_num > 0 else []
+    cmp_key = "trt_fp16" if "trt_fp16" in evaluators else ("trt_fp32" if "trt_fp32" in evaluators else ("onnxruntime_cpu" if "onnxruntime_cpu" in evaluators else "torch_fp32"))
     saved_vis = 0
     if vis_indices:
         saved_vis = _save_comparison_vis(
             analysis_dir / "visualizations",
             full_ds,
             vis_indices,
-            eval_backends["torch_fp32"],
-            eval_backends[cmp_key],
+            vis_preds_cache["torch_fp32"],
+            vis_preds_cache[cmp_key],
             cmp_label=cmp_key.upper(),
             img_size=img_size,
             names=names,

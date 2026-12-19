@@ -97,6 +97,10 @@ def test_tensor_and_detection_parity_metrics() -> None:
     assert dp["matched_iou_mean"] > 0.95
     assert dp["matched_rate_05"] == pytest.approx(1.0)
 
+    # 2D (N, 6) 形态输入（real_sample_parity 中逐样本切片的真实形状）
+    dp_2d = _det_parity_metrics(ref[0], got[0], conf_thres=0.25, iou_thres=0.6)
+    assert dp_2d == dp
+
 
 def _create_dummy_dataset(data_dir: Path, img_size: int = 320, num_images: int = 4) -> None:
     img_dir = data_dir / "images" / "test"
