@@ -49,13 +49,13 @@ PIPE_N = 200
 
 
 def resolve_export_dir(run_dir: Path, output_dir: Path | None = None) -> Path:
-    """将 ``runs/.../<run>`` 或 ``prunes/.../<run>`` 镜像映射为 ``exports/.../<run>``。"""
+    """将 ``runs/.../<run>``、``prunes/.../<run>`` 或 ``distills/.../<run>`` 镜像映射为 ``exports/.../<run>``。"""
     if output_dir is not None:
         return output_dir.expanduser().resolve()
     resolved = run_dir.expanduser().resolve()
     parts = list(resolved.parts)
     for idx in range(len(parts) - 1, -1, -1):
-        if parts[idx] in ("runs", "prunes"):
+        if parts[idx] in ("runs", "prunes", "distills"):
             parts[idx] = "exports"
             return Path(*parts)
     return (PROJECT_DIR / "exports" / resolved.name).resolve()

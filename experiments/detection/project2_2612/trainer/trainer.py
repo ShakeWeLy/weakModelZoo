@@ -17,6 +17,10 @@ import torch
 from torch import nn
 from torch.utils.data import DataLoader
 
+import yaml
+
+from src.models.detection.YOLO.distill import DetectionDistillLoss
+
 from .config import ROOT
 from .criterion import build_criterion
 from .data import YoloDetDataset, collate_fn, load_dataset_meta
@@ -122,7 +126,58 @@ class Trainer:
             self.log.info(f"[init] 已从 {init_path} 加载初始化权重（用于剪枝/微调恢复）")
         self.criterion = build_criterion(cfg, self.model, self.img_size).to(device)
         self.loss_names = tuple(getattr(self.criterion, "item_names", ("box", "obj", "cls")))
+
+        self.teacher_model: nn.Module | None = None
+        self.kd_criterion: DetectionDistillLoss | None = None
+        kd_cfg = cfg.get("distill") or {}
+        if bool(kd_cfg.get("enabled", False)):
+            t_dir = Path(str(kd_cfg["teacher_run_dir"])).expanduser()
+            if not t_dir.is_absolute():
+                t_dir = (ROOT / t_dir).resolve()
+            t_cfg_path = t_dir / "config.yaml"
+            t_ckpt_name = str(kd_cfg.get("teacher_checkpoint", "best"))
+            t_ckpt_path = t_dir / "checkpoints" / f"{t_ckpt_name}.pth"
+            if not t_cfg_path.is_file() or not t_ckpt_path.is_file():
+                raise FileNotFoundError(f"蒸馏 Teacher 不完整: config={t_cfg_path}, ckpt={t_ckpt_path}")
+            t_cfg = yaml.safe_load(t_cfg_path.read_text(encoding="utf-8"))
+            self.teacher_model = build_model(t_cfg, self.nc).to(device)
+            t_state = torch.load(t_ckpt_path, map_location=device, weights_only=False)
+            self.teacher_model.load_state_dict(t_state["model"])
+            self.teacher_model.eval()
+            for p in self.teacher_model.parameters():
+                p.requires_grad_(False)
+            s_ch = tuple(int(c) for c in self.model.neck.out_channels)
+            t_ch = tuple(int(c) for c in self.teacher_model.neck.out_channels)
+            self.kd_criterion = DetectionDistillLoss(
+                student_channels=s_ch,
+                teacher_channels=t_ch,
+                strides=self.model.detect.stride,
+                nc=self.nc,
+                reg_max=int(self.model.detect.reg_max),
+                feat_mode=str(kd_cfg.get("feat_mode", "cwd")),
+                feat_gain=float(kd_cfg.get("feat_gain", 1.0)),
+                dfl_gain=float(kd_cfg.get("dfl_gain", 1.5)),
+                cls_gain=float(kd_cfg.get("cls_gain", 1.0)),
+                temp_feat=float(kd_cfg.get("temp_feat", 4.0)),
+                temp_dfl=float(kd_cfg.get("temp_dfl", 2.0)),
+                temp_cls=float(kd_cfg.get("temp_cls", 2.0)),
+                fg_mask_weight=float(kd_cfg.get("fg_mask_weight", 4.0)),
+                bg_mask_weight=float(kd_cfg.get("bg_mask_weight", 0.25)),
+                fg_cls_weight=float(kd_cfg.get("fg_cls_weight", 4.0)),
+                hard_bg_cls_weight=float(kd_cfg.get("hard_bg_cls_weight", 2.0)),
+                hard_bg_thres=float(kd_cfg.get("hard_bg_thres", 0.05)),
+            ).to(device)
+            self.loss_names = (*self.loss_names, *self.kd_criterion.item_names)
+            self.log.info(
+                f"[KD] Teacher={t_dir.name} ({count_parameters(self.teacher_model) / 1e6:.2f}M) -> "
+                f"Student={count_parameters(self.model) / 1e6:.2f}M"
+            )
+
         self.optimizer = build_optimizer(hp, self.model)
+        if self.kd_criterion is not None:
+            kd_params = [p for p in self.kd_criterion.parameters() if p.requires_grad]
+            if kd_params:
+                self.optimizer.param_groups[1]["params"].extend(kd_params)
         self.scheduler = build_scheduler(hp, self.optimizer, self.num_epochs)
         self.scaler = torch.amp.GradScaler("cuda", enabled=self.use_amp)
 
@@ -233,6 +288,8 @@ class Trainer:
         log.info(f"参数量 {count_parameters(self.model) / 1e6:.2f}M")
         if hasattr(self.criterion, "describe"):
             log.info(self.criterion.describe())
+        if self.kd_criterion is not None:
+            log.info(self.kd_criterion.describe())
         log.info(f"优化器 {self.hp.get('optimizer')} lr={self.hp['learning_rate']} "
                  f"momentum={self.hp.get('momentum')} wd={self.hp.get('weight_decay')} | "
                  f"调度 {self.hp.get('lr_scheduler')} | epochs={self.num_epochs} | warmup={self.nw}steps")
@@ -287,6 +344,14 @@ class Trainer:
                 loss, items = self.criterion([p.float() for p in preds], targets)
             else:
                 loss, items = self.criterion(preds, targets)
+            if self.teacher_model is not None and self.kd_criterion is not None and isinstance(preds, Mapping):
+                with torch.inference_mode():
+                    t_out = self.teacher_model(imgs)
+                t_preds = t_out[1] if isinstance(t_out, tuple) else t_out
+                kd_loss, kd_items = self.kd_criterion(preds, t_preds, targets)
+                # YOLOv8Loss 返回 loss.sum() * batch_size，KD 同尺度乘以 batch_size 保持梯度比例一致
+                loss = loss + kd_loss * imgs.shape[0]
+                items = torch.cat([items, kd_items], dim=0)
             self.scaler.scale(loss).backward()
             if self.grad_clip > 0:
                 self.scaler.unscale_(self.optimizer)

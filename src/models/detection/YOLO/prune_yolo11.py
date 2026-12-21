@@ -48,6 +48,13 @@ PRUNE_PRESETS: dict[str, dict[str, Any]] = {
         "cv2_prune": 0.50,
         "desc": "极限压缩：Stage5 剪 75%、Stage4 剪 62.5%、Stage3 剪 37.5% + cv2 剪 50%，仍保护 Stage2/P2/cv3",
     },
+    "nano_p45": {
+        "stage5_prune": 0.875,
+        "stage4_prune": 0.75,
+        "stage3_prune": 0.50,
+        "cv2_prune": 0.75,
+        "desc": "超微极简：Stage5 剪 87.5%(32ch)、Stage4 剪 75%(64ch)、Stage3 剪 50% + cv2 剪 75%(16ch)，仅约 0.52M 参数，保留 Stage2/P2/cv3 供蒸馏恢复",
+    },
 }
 
 
