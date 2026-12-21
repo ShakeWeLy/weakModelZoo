@@ -135,6 +135,11 @@ def test_box_mode_toml_configs_load_cleanly(variant_suffix: str) -> None:
 
 def test_prunes_dir_and_export_mirroring(tmp_path: Path) -> None:
     assert resolve_prune_runs_dir({"experiments": {"runs_dir": "runs"}}) == "prunes"
+    rel_exp = resolve_prune_runs_dir(
+        {"experiments": {"runs_dir": "runs"}},
+        Path("experiments/detection/project2_2612/prunes"),
+    )
+    assert rel_exp == str((PROJECT_DIR / "prunes").resolve())
     abs_runs = str(tmp_path / "runs")
     assert resolve_prune_runs_dir({"experiments": {"runs_dir": abs_runs}}) == str(tmp_path / "prunes")
     pruned_run = tmp_path / "project2_2612" / "prunes" / "ModelA" / "2026-12-19_001_Prune_V1"

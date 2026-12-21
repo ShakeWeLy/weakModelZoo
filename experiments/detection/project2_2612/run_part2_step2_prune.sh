@@ -34,7 +34,7 @@ cd "$ROOT"
 
 PROJ="experiments/detection/project2_2612"
 PRUNES_DIR="${PRUNES_DIR:-prunes}"
-PRUNES_ROOT="$PROJ/$PRUNES_DIR"
+PRUNES_ROOT="$ROOT/$PROJ/$PRUNES_DIR"
 [[ "$PRUNES_DIR" = /* ]] && PRUNES_ROOT="$PRUNES_DIR"
 mkdir -p "$PRUNES_ROOT"
 TS="$(date '+%Y%m%d_%H%M%S')"
@@ -283,7 +283,7 @@ for sum_p in candidates:
     s = json.loads(sum_p.read_text(encoding="utf-8"))
     if s.get("status") != "completed":
         continue
-    test_m = (s.get("test_eval") or {}).get("test") or {}
+    test_m = (s.get("eval") or s.get("test_eval") or {}).get("test") or {}
 
     cost_cands = sorted(run_dir.glob("module_cost/best_img*_b1/summary.json"))
     params_m = gflops = ms = "-"
@@ -302,7 +302,8 @@ for sum_p in candidates:
         hd = json.loads(head_p.read_text(encoding="utf-8"))
         for sb in hd.get("joint_attribution_by_scale", []):
             if "tiny" in str(sb.get("bucket", "")).lower() or "<16" in str(sb.get("bucket", "")):
-                tiny_rec = f"{sb.get('recall_at_conf', 0) * 100:.2f}%"
+                rec_val = sb.get("recall", sb.get("recall_at_conf", 0))
+                tiny_rec = f"{rec_val * 100:.2f}%"
                 break
 
     fn_cnt = "-"

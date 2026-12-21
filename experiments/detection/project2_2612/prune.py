@@ -63,7 +63,9 @@ def resolve_prune_runs_dir(src_cfg: dict[str, Any], prunes_dir: Path | None = No
     """将 ``runs`` 映射为独立根目录 ``prunes``（风格同 ``exports/``）。"""
     if prunes_dir is not None:
         p = prunes_dir.expanduser()
-        return str(p.resolve() if p.is_absolute() else p)
+        if not p.is_absolute():
+            p = (ROOT / p) if (len(p.parts) > 0 and p.parts[0] == "experiments") else (PROJECT_DIR / p)
+        return str(p.resolve())
     raw = str(src_cfg.get("experiments", {}).get("runs_dir", "runs"))
     parts = list(Path(raw).parts)
     for idx in range(len(parts) - 1, -1, -1):
