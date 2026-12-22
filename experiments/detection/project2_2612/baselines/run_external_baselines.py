@@ -602,8 +602,9 @@ def _try_export_ultralytics_trt(
     if device.type != "cuda":
         return {"skipped": "non-cuda device"}
     try:
+        print(f"  [export] Exporting ONNX (imgsz={img_size}, opset=17) ...", flush=True)
         onnx_p = Path(
-            str(eval_model.export(format="onnx", imgsz=img_size, opset=17, simplify=True, dynamic=False, half=False))
+            str(eval_model.export(format="onnx", imgsz=img_size, opset=17, simplify=True, dynamic=False))
         )
         if onnx_p.is_file():
             out["onnx_path"] = str(onnx_p)
@@ -614,6 +615,7 @@ def _try_export_ultralytics_trt(
     try:
         from ultralytics import YOLO
 
+        print(f"  [export] Building TensorRT FP16 engine (imgsz={img_size}, may take 1-2 min) ...", flush=True)
         eng_p = Path(
             str(eval_model.export(format="engine", imgsz=img_size, half=True, device=0, simplify=True, opset=17))
         )
@@ -626,7 +628,6 @@ def _try_export_ultralytics_trt(
                 source=np.zeros((img_size, img_size, 3), dtype=np.uint8),
                 imgsz=img_size,
                 device=0,
-                half=True,
                 verbose=False,
             )
             backend = eng_model.predictor.model
@@ -737,40 +738,55 @@ def run_ultralytics_yolo(args: argparse.Namespace, data_dir: Path, run_dir: Path
         best_pt = run_dir / "ultralytics_train" / "weights" / "last.pt"
     eval_model = YOLO(str(best_pt))
 
-    def collect_split(split_name: str) -> list[tuple[torch.Tensor, torch.Tensor, torch.Tensor]]:
+    def _collect_ultralytics_split(
+        split_name: str, *, iou_thres: float
+    ) -> list[tuple[torch.Tensor, torch.Tensor, torch.Tensor]]:
         ds = YoloDetDataset(data_dir / "images" / split_name, data_dir / "labels" / split_name, img_size, train=False)
+        n = len(ds)
+        eval_bs = max(1, min(batch_size, 32))
+        print(f"  [eval:{split_name}] {n} imgs (batch={eval_bs}, iou={iou_thres}) ...", flush=True)
         recs: list[tuple[torch.Tensor, torch.Tensor, torch.Tensor]] = []
-        for idx in range(len(ds)):
-            im_u8, lbl = ds[idx]
-            im_bgr = im_u8.permute(1, 2, 0).numpy()[:, :, ::-1].copy()
-            res = eval_model.predict(
-                source=im_bgr,
+        dev_arg = 0 if device.type == "cuda" else "cpu"
+        t0 = time.perf_counter()
+        for start in range(0, n, eval_bs):
+            end = min(n, start + eval_bs)
+            imgs_bgr = []
+            lbls = []
+            for idx in range(start, end):
+                im_u8, lbl = ds[idx]
+                imgs_bgr.append(im_u8.permute(1, 2, 0).numpy()[:, :, ::-1].copy())
+                lbls.append(lbl)
+            results = eval_model.predict(
+                source=imgs_bgr,
                 imgsz=img_size,
                 conf=0.001,
-                iou=0.6,
+                iou=iou_thres,
                 max_det=300,
-                half=False,
-                device=0 if device.type == "cuda" else "cpu",
+                batch=len(imgs_bgr),
+                device=dev_arg,
                 verbose=False,
-            )[0]
-            if res.boxes is not None and len(res.boxes) > 0:
-                det = torch.cat(
-                    [
-                        res.boxes.xyxy.detach().cpu(),
-                        res.boxes.conf.detach().cpu().unsqueeze(1),
-                        res.boxes.cls.detach().cpu().unsqueeze(1),
-                    ],
-                    dim=1,
-                )
-            else:
-                det = torch.zeros((0, 6), dtype=torch.float32)
-            gt_b = xywh2xyxy(lbl[:, 1:5]) * float(img_size) if lbl.numel() > 0 else torch.zeros((0, 4))
-            gt_c = lbl[:, 0] if lbl.numel() > 0 else torch.zeros((0,))
-            recs.append((det, gt_b, gt_c))
+            )
+            for res, lbl in zip(results, lbls):
+                if res.boxes is not None and len(res.boxes) > 0:
+                    det = torch.cat(
+                        [
+                            res.boxes.xyxy.detach().cpu(),
+                            res.boxes.conf.detach().cpu().unsqueeze(1),
+                            res.boxes.cls.detach().cpu().unsqueeze(1),
+                        ],
+                        dim=1,
+                    )
+                else:
+                    det = torch.zeros((0, 6), dtype=torch.float32)
+                gt_b = xywh2xyxy(lbl[:, 1:5]) * float(img_size) if lbl.numel() > 0 else torch.zeros((0, 4))
+                gt_c = lbl[:, 0] if lbl.numel() > 0 else torch.zeros((0,))
+                recs.append((det, gt_b, gt_c))
+        print(f"  [eval:{split_name}] done in {time.perf_counter() - t0:.1f}s", flush=True)
         return recs
 
-    val_res = evaluate_det_predictions(collect_split("val"), names)
-    test_res = evaluate_det_predictions(collect_split("test"), names)
+    val_res = evaluate_det_predictions(_collect_ultralytics_split("val", iou_thres=0.6), names)
+    test_res = evaluate_det_predictions(_collect_ultralytics_split("test", iou_thres=0.6), names)
+    print(f"  [bench] Measuring fused PyTorch latency (warmup={args.latency_warmup}, runs={args.latency_runs}) ...", flush=True)
     cost = _bench_pt_module(
         eval_model.model,
         img_size,
@@ -865,34 +881,46 @@ def run_ultralytics_rtdetr(args: argparse.Namespace, data_dir: Path, run_dir: Pa
 
     def collect_rtdetr(split_name: str) -> list[tuple[torch.Tensor, torch.Tensor, torch.Tensor]]:
         ds = YoloDetDataset(data_dir / "images" / split_name, data_dir / "labels" / split_name, img_size, train=False)
+        n = len(ds)
+        eval_bs = max(1, min(batch_size, 32))
+        print(f"  [eval:{split_name}] {n} imgs (batch={eval_bs}) ...", flush=True)
         recs: list[tuple[torch.Tensor, torch.Tensor, torch.Tensor]] = []
-        for idx in range(len(ds)):
-            im_u8, lbl = ds[idx]
-            # YoloDetDataset returns RGB uint8 CHW; Ultralytics expects HWC BGR numpy or RGB PIL
-            im_bgr = im_u8.permute(1, 2, 0).numpy()[:, :, ::-1].copy()
-            res = eval_model.predict(
-                source=im_bgr,
+        dev_arg = 0 if device.type == "cuda" else "cpu"
+        t0 = time.perf_counter()
+        for start in range(0, n, eval_bs):
+            end = min(n, start + eval_bs)
+            imgs_bgr = []
+            lbls = []
+            for idx in range(start, end):
+                im_u8, lbl = ds[idx]
+                imgs_bgr.append(im_u8.permute(1, 2, 0).numpy()[:, :, ::-1].copy())
+                lbls.append(lbl)
+            results = eval_model.predict(
+                source=imgs_bgr,
                 imgsz=img_size,
                 conf=0.001,
                 iou=0.7,
                 max_det=300,
-                device=0 if device.type == "cuda" else "cpu",
+                batch=len(imgs_bgr),
+                device=dev_arg,
                 verbose=False,
-            )[0]
-            if res.boxes is not None and len(res.boxes) > 0:
-                det = torch.cat(
-                    [
-                        res.boxes.xyxy.detach().cpu(),
-                        res.boxes.conf.detach().cpu().unsqueeze(1),
-                        res.boxes.cls.detach().cpu().unsqueeze(1),
-                    ],
-                    dim=1,
-                )
-            else:
-                det = torch.zeros((0, 6), dtype=torch.float32)
-            gt_b = xywh2xyxy(lbl[:, 1:5]) * float(img_size) if lbl.numel() > 0 else torch.zeros((0, 4))
-            gt_c = lbl[:, 0] if lbl.numel() > 0 else torch.zeros((0,))
-            recs.append((det, gt_b, gt_c))
+            )
+            for res, lbl in zip(results, lbls):
+                if res.boxes is not None and len(res.boxes) > 0:
+                    det = torch.cat(
+                        [
+                            res.boxes.xyxy.detach().cpu(),
+                            res.boxes.conf.detach().cpu().unsqueeze(1),
+                            res.boxes.cls.detach().cpu().unsqueeze(1),
+                        ],
+                        dim=1,
+                    )
+                else:
+                    det = torch.zeros((0, 6), dtype=torch.float32)
+                gt_b = xywh2xyxy(lbl[:, 1:5]) * float(img_size) if lbl.numel() > 0 else torch.zeros((0, 4))
+                gt_c = lbl[:, 0] if lbl.numel() > 0 else torch.zeros((0,))
+                recs.append((det, gt_b, gt_c))
+        print(f"  [eval:{split_name}] done in {time.perf_counter() - t0:.1f}s", flush=True)
         return recs
 
     val_res = evaluate_det_predictions(collect_rtdetr("val"), names)
