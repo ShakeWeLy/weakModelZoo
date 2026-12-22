@@ -171,3 +171,67 @@ def test_assign_groups_enforces_multi_scene_eval_constraints() -> None:
     counts = [sum(1 for sp in assign.values() if sp == k) for k in range(3)]
     assert counts[0] >= 5 and counts[1] >= 2 and counts[2] >= 3
 
+    # Verify must_split_pairs separates (4, 10) and (0, 1)
+    assign_pairs = _assign_groups(
+        groups,
+        ratios=(0.70, 0.15, 0.15),
+        seed=42,
+        min_scenes=(5, 2, 3),
+        must_split_pairs=[(4, 10), (0, 1)],
+    )
+    assert assign_pairs["scene_004"] != assign_pairs["scene_010"]
+    assert assign_pairs["scene_000"] != assign_pairs["scene_001"]
+
+
+def test_explicit_assignment_and_validation_errors(tmp_path: Path) -> None:
+    src = tmp_path / "Det_Fly"
+    review = tmp_path / "Det_Fly_SceneReview"
+    dest = tmp_path / "Det_Fly_SceneSplit"
+    _build_synthetic_leaked_dataset(src)
+
+    assert cli_main(["group", "--data-dir", str(src), "--out-dir", str(review), "--link-mode", "copy", "--workers", "2"]) == 0
+    cluster_dirs = sorted(d.name for d in (review / "clusters").iterdir() if d.is_dir())
+    assert len(cluster_dirs) == 4
+
+    spec = f"train={cluster_dirs[0]},{cluster_dirs[1]};val={cluster_dirs[2]};test={cluster_dirs[3]}"
+    assert (
+        cli_main(
+            [
+                "split",
+                "--review-dir",
+                str(review),
+                "--dest-dir",
+                str(dest),
+                "--link-mode",
+                "copy",
+                "--explicit-assignment",
+                spec,
+            ]
+        )
+        == 0
+    )
+    rep = json.loads((dest / "split_report.json").read_text(encoding="utf-8"))
+    assert rep["assignment_mode"] == "explicit"
+    assert rep["splits"]["train"]["scenes"] == [cluster_dirs[0], cluster_dirs[1]]
+    assert rep["splits"]["val"]["scenes"] == [cluster_dirs[2]]
+    assert rep["splits"]["test"]["scenes"] == [cluster_dirs[3]]
+
+    # Missing scene must raise ValueError cleanly
+    bad_spec = f"train={cluster_dirs[0]};val={cluster_dirs[2]};test={cluster_dirs[3]}"
+    with pytest.raises(ValueError, match="漏掉了"):
+        cli_main(
+            [
+                "split",
+                "--review-dir",
+                str(review),
+                "--dest-dir",
+                str(dest),
+                "--link-mode",
+                "copy",
+                "--overwrite",
+                "--explicit-assignment",
+                bad_spec,
+            ]
+        )
+
+

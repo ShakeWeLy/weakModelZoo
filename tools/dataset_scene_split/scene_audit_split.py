@@ -588,12 +588,73 @@ def cmd_group(args: argparse.Namespace) -> Path:
     return out_dir
 
 
+def _parse_must_split_pairs(spec: str, scene_to_idx: dict[str, int]) -> list[tuple[int, int]]:
+    """Parse ``a:b,c:d`` scene mutual-exclusion constraints into index pairs."""
+    pairs: list[tuple[int, int]] = []
+    if not spec.strip():
+        return pairs
+    for token in spec.split(","):
+        token = token.strip()
+        if not token:
+            continue
+        if ":" not in token:
+            raise ValueError(f"--must-split-pairs 项需为 sceneA:sceneB 格式，收到: {token!r}")
+        a, b = (x.strip() for x in token.split(":", 1))
+        if a not in scene_to_idx or b not in scene_to_idx:
+            raise KeyError(f"--must-split-pairs 中的场景不存在于 clusters/: {token!r}")
+        if a == b:
+            raise ValueError(f"--must-split-pairs 不能指定同一个场景: {token!r}")
+        pairs.append((scene_to_idx[a], scene_to_idx[b]))
+    return pairs
+
+
+def _parse_explicit_assignment(spec: str, valid_scenes: set[str]) -> dict[str, int]:
+    """Parse JSON path or ``train=a,b;val=c;test=d`` explicit scene assignment."""
+    p = Path(spec).expanduser()
+    if p.is_file():
+        raw_map = json.loads(p.read_text(encoding="utf-8"))
+        if not isinstance(raw_map, dict):
+            raise ValueError(f"--explicit-assignment JSON 必须为 dict，收到: {type(raw_map).__name__}")
+    else:
+        raw_map = {}
+        for part in spec.split(";"):
+            part = part.strip()
+            if not part:
+                continue
+            if "=" not in part:
+                raise ValueError(f"--explicit-assignment 段落缺少 '=': {part!r}")
+            sp_name, items_str = part.split("=", 1)
+            raw_map[sp_name.strip()] = [x.strip() for x in items_str.split(",") if x.strip()]
+
+    assignment: dict[str, int] = {}
+    for sp_idx, sp_name in enumerate(SPLITS_ORDER):
+        scene_list = raw_map.get(sp_name)
+        if not scene_list:
+            raise ValueError(f"--explicit-assignment 缺少或为空 split: {sp_name!r}")
+        for sc in scene_list:
+            if sc not in valid_scenes:
+                raise KeyError(f"--explicit-assignment 指定了不存在或为空的场景文件夹: {sc!r}")
+            if sc in assignment:
+                raise ValueError(f"--explicit-assignment 将场景 {sc!r} 重复分配到了多个 split")
+            assignment[sc] = sp_idx
+
+    unknown_keys = set(raw_map.keys()) - set(SPLITS_ORDER)
+    if unknown_keys:
+        raise ValueError(f"--explicit-assignment 包含未知 split 键: {sorted(unknown_keys)}")
+
+    missing = valid_scenes - set(assignment.keys())
+    if missing:
+        raise ValueError(f"--explicit-assignment 漏掉了 {len(missing)} 个场景文件夹: {sorted(missing)}")
+    return assignment
+
+
 def _assign_groups(
     groups: list[dict[str, Any]],
     ratios: tuple[float, float, float],
     seed: int,
     restarts: int = 400,
     min_scenes: tuple[int, int, int] = (1, 1, 1),
+    must_split_pairs: list[tuple[int, int]] = (),
 ) -> dict[str, int]:
     """Assign atomic scene folders to train/val/test (0/1/2) balancing count & scale ratios."""
     import itertools
@@ -626,6 +687,9 @@ def _assign_groups(
         deficit_cnt = sum(max(0, min_scenes[k] - s_cnt[k]) for k in range(3))
         if deficit_cnt > 0:
             return 1e8 * deficit_cnt
+        pair_conflicts = sum(1 for a, b in must_split_pairs if assign[a] == assign[b])
+        if pair_conflicts > 0:
+            return 1e7 * pair_conflicts
         err_img = sum(((s_imgs[k] - target_imgs[k]) / max(1.0, target_imgs[k])) ** 2 for k in range(3))
         err_tiny = sum(((s_tiny[k] - target_tiny[k]) / max(1.0, target_tiny[k])) ** 2 for k in range(3))
         err_rate = sum((((s_tiny[k] / max(1, s_boxes[k])) - tiny_rate_global) ** 2) for k in range(3))
@@ -640,7 +704,7 @@ def _assign_groups(
             if c < best_cost:
                 best_cost = c
                 best_assign_t = cand
-        assert best_assign_t is not None and best_cost < 1e8
+        assert best_assign_t is not None and best_cost < 1e7
         return {groups[i]["scene"]: best_assign_t[i] for i in range(n_groups)}
 
     rng = random.Random(seed)
@@ -695,7 +759,7 @@ def _assign_groups(
             best_cost = cur_cost
             best_assign = list(assign)
 
-    assert best_assign is not None
+    assert best_assign is not None and best_cost < 1e7
     return {groups[i]["scene"]: best_assign[i] for i in range(n_groups)}
 
 
@@ -758,17 +822,34 @@ def cmd_split(args: argparse.Namespace) -> Path:
         (dest_dir / "images" / split).mkdir(parents=True, exist_ok=True)
         (dest_dir / "labels" / split).mkdir(parents=True, exist_ok=True)
 
-    if args.min_scenes:
-        ms_raw = [int(x.strip()) for x in args.min_scenes.split(",")]
-        if len(ms_raw) != 3 or any(x < 1 for x in ms_raw):
-            raise ValueError(f"--min-scenes 必须为三个正整数（train,val,test），收到: {args.min_scenes}")
-        min_scenes = (ms_raw[0], ms_raw[1], ms_raw[2])
-    elif len(groups) >= 8:
-        min_scenes = (max(3, len(groups) // 2), 2, 3)
-    else:
-        min_scenes = (1, 1, 1)
+    scene_names = {g["scene"] for g in groups}
+    scene_to_idx = {g["scene"]: i for i, g in enumerate(groups)}
+    must_split_pairs = _parse_must_split_pairs(getattr(args, "must_split_pairs", "") or "", scene_to_idx)
 
-    assignment = _assign_groups(groups, ratios=ratios, seed=args.seed, min_scenes=min_scenes)
+    explicit_spec = (getattr(args, "explicit_assignment", "") or "").strip()
+    if explicit_spec:
+        assignment_mode = "explicit"
+        assignment = _parse_explicit_assignment(explicit_spec, scene_names)
+        min_scenes = tuple(sum(1 for sp in assignment.values() if sp == k) for k in range(3))
+    else:
+        assignment_mode = "auto"
+        if args.min_scenes:
+            ms_raw = [int(x.strip()) for x in args.min_scenes.split(",")]
+            if len(ms_raw) != 3 or any(x < 1 for x in ms_raw):
+                raise ValueError(f"--min-scenes 必须为三个正整数（train,val,test），收到: {args.min_scenes}")
+            min_scenes = (ms_raw[0], ms_raw[1], ms_raw[2])
+        elif len(groups) >= 8:
+            min_scenes = (max(3, len(groups) // 2), 2, 3)
+        else:
+            min_scenes = (1, 1, 1)
+
+        assignment = _assign_groups(
+            groups,
+            ratios=ratios,
+            seed=args.seed,
+            min_scenes=min_scenes,
+            must_split_pairs=must_split_pairs,
+        )
     split_stats = {
         sp: {"images": 0, "scenes": [], "boxes": 0, "tiny_lt16": 0, "small_16_32": 0, "other_ge32": 0}
         for sp in SPLITS_ORDER
@@ -801,6 +882,8 @@ def cmd_split(args: argparse.Namespace) -> Path:
     report = {
         "review_dir": str(review_dir),
         "dest_dir": str(dest_dir),
+        "assignment_mode": assignment_mode,
+        "must_split_pairs": getattr(args, "must_split_pairs", "") or "",
         "ratios_requested": list(ratios_raw),
         "seed": args.seed,
         "total_assigned_images": sum(s["images"] for s in split_stats.values()),
@@ -861,6 +944,16 @@ def build_parser() -> argparse.ArgumentParser:
         "--min-scenes",
         default="",
         help="train,val,test 每个集合至少包含的场景数（默认场景数>=8时自动设为 N//2,2,3，避免出现单场景 test）",
+    )
+    p_spl.add_argument(
+        "--must-split-pairs",
+        default="",
+        help="互斥场景对（不能分到同一 split），如 scene_004_n0806:scene_010_n0335,scene_000_n1586:scene_001_n1286",
+    )
+    p_spl.add_argument(
+        "--explicit-assignment",
+        default="",
+        help="显式指定划分（JSON 文件路径或 'train=a,b;val=c;test=d'）",
     )
     p_spl.add_argument("--seed", type=int, default=42)
     p_spl.add_argument("--link-mode", choices=("symlink", "hardlink", "copy"), default="symlink")
