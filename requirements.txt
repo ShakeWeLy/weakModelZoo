@@ -1,0 +1,20 @@
+# Core PyTorch & Computer Vision
+torch>=2.1.0
+torchvision>=0.16.0
+numpy>=1.24.0
+pillow>=10.0.0
+opencv-python>=4.8.0
+pyyaml>=6.0
+matplotlib>=3.7.0
+scipy>=1.10.0
+tensorboard>=2.14.0
+
+# External Detection Baselines (Official Ultralytics RT-DETR / YOLO comparison)
+ultralytics>=8.3.0
+
+# ONNX / TensorRT Export & Parity Verification (Step 1+)
+onnx>=1.15.0
+onnxruntime>=1.16.0
+
+# Testing
+pytest>=8.0.0

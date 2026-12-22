@@ -1,0 +1,697 @@
+#!/usr/bin/env python3
+"""Cross-paradigm external detection baselines evaluated under the exact project2_2612 protocol.
+
+Supports:
+  - torchvision two-stage & anchor-based one-stage baselines:
+      * ``fasterrcnn_r50_fpn`` (Faster R-CNN ResNet50-FPN-v2)
+      * ``ssd300_vgg16`` (SSD300 VGG16)
+      * ``ssdlite320_mobilenet_v3`` (SSDLite320 MobileNetV3-Large)
+  - Official Ultralytics Transformer baseline:
+      * ``rtdetr_l`` (RT-DETR-L, scratch ``rtdetr-l.yaml`` or pretrained ``rtdetr-l.pt``)
+      * ``rtdetr_x`` (RT-DETR-X)
+      * ``rtdetr_custom`` (pass ``--ultralytics-spec <path_or_name>``)
+
+Every model is evaluated on the exact ``640x640`` letterboxed canvas using ``process_batch`` and
+``summarize_stats`` from ``src/models/detection/YOLO/metrics.py`` so ``mAP@0.5``, ``mAP@50:95``,
+``<16px`` recall, ``TP/FP/FN @ 0.25``, and batch=1 latency are 100% apples-to-apples with YOLO11.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import random
+import statistics
+import sys
+import time
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import torch
+from torch.utils.data import DataLoader
+
+PROJECT_DIR = Path(__file__).resolve().parents[1]
+ROOT = PROJECT_DIR.parents[2]
+for _p in (str(PROJECT_DIR), str(ROOT)):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
+from torchvision.ops import box_iou  # noqa: E402
+
+from src.models.detection.YOLO.box import xywh2xyxy  # noqa: E402
+from src.models.detection.YOLO.metrics import process_batch  # noqa: E402
+from trainer import RunRecorder, resolve_device, unique_run_name  # noqa: E402
+from trainer.data import YoloDetDataset, collate_fn, load_dataset_meta  # noqa: E402
+from trainer.evaluator import summarize_stats  # noqa: E402
+
+TV_MODELS = ("fasterrcnn_r50_fpn", "ssd300_vgg16", "ssdlite320_mobilenet_v3")
+ULTRALYTICS_MODELS = ("rtdetr_l", "rtdetr_x", "rtdetr_custom")
+ALL_MODELS = TV_MODELS + ULTRALYTICS_MODELS
+
+
+def set_seed(seed: int) -> None:
+    random.seed(seed)
+    np.random.seed(seed)
+    torch.manual_seed(seed)
+    if torch.cuda.is_available():
+        torch.cuda.manual_seed_all(seed)
+
+
+def _yolo_targets_to_tv_list(
+    targets: torch.Tensor, batch_size: int, img_size: int, device: torch.device
+) -> list[dict[str, torch.Tensor]]:
+    """Convert collated YOLO targets (img_idx, cls, xc, yc, w, h) -> torchvision target dicts."""
+    out: list[dict[str, torch.Tensor]] = []
+    for bi in range(batch_size):
+        rows = targets[targets[:, 0] == bi]
+        if rows.numel() == 0:
+            out.append(
+                {
+                    "boxes": torch.zeros((0, 4), dtype=torch.float32, device=device),
+                    "labels": torch.zeros((0,), dtype=torch.int64, device=device),
+                }
+            )
+            continue
+        boxes = xywh2xyxy(rows[:, 2:6]) * float(img_size)
+        boxes[:, 0::2] = boxes[:, 0::2].clamp(0.0, float(img_size))
+        boxes[:, 1::2] = boxes[:, 1::2].clamp(0.0, float(img_size))
+        valid = (boxes[:, 2] - boxes[:, 0] > 0.5) & (boxes[:, 3] - boxes[:, 1] > 0.5)
+        boxes = boxes[valid].to(device=device, dtype=torch.float32)
+        labels = (rows[valid, 1].long() + 1).to(device=device)  # 0 is reserved for background
+        out.append({"boxes": boxes, "labels": labels})
+    return out
+
+
+def build_torchvision_detector(
+    model_name: str,
+    nc: int,
+    img_size: int,
+    init_mode: str = "scratch",
+) -> torch.nn.Module:
+    """Build Faster R-CNN / SSD / SSDLite with unified eval thresholds & class head."""
+    import torchvision
+    from torchvision.models.detection import (
+        FasterRCNN_ResNet50_FPN_V2_Weights,
+        SSD300_VGG16_Weights,
+        SSDLite320_MobileNet_V3_Large_Weights,
+        fasterrcnn_resnet50_fpn_v2,
+        ssd300_vgg16,
+        ssdlite320_mobilenet_v3_large,
+    )
+    from torchvision.models.detection.faster_rcnn import FastRCNNPredictor
+    from torchvision.models.detection.ssd import SSDClassificationHead
+
+    num_classes = nc + 1
+    if init_mode not in ("scratch", "backbone", "coco"):
+        raise ValueError(f"Unsupported init_mode: {init_mode}")
+
+    if model_name == "fasterrcnn_r50_fpn":
+        if init_mode == "coco":
+            m = fasterrcnn_resnet50_fpn_v2(
+                weights=FasterRCNN_ResNet50_FPN_V2_Weights.DEFAULT,
+                min_size=img_size,
+                max_size=img_size,
+                box_score_thresh=0.001,
+                box_detections_per_img=300,
+            )
+            in_feat = m.roi_heads.box_predictor.cls_score.in_features
+            m.roi_heads.box_predictor = FastRCNNPredictor(in_feat, num_classes)
+            return m
+        wb = torchvision.models.ResNet50_Weights.DEFAULT if init_mode == "backbone" else None
+        return fasterrcnn_resnet50_fpn_v2(
+            weights=None,
+            weights_backbone=wb,
+            num_classes=num_classes,
+            min_size=img_size,
+            max_size=img_size,
+            box_score_thresh=0.001,
+            box_detections_per_img=300,
+        )
+
+    if model_name == "ssd300_vgg16":
+        if init_mode == "coco":
+            m = ssd300_vgg16(
+                weights=SSD300_VGG16_Weights.DEFAULT,
+                score_thresh=0.001,
+                detections_per_img=300,
+            )
+            in_channels = [b.in_channels for b in m.head.classification_head.module_list]
+            num_anchors = m.anchor_generator.num_anchors_per_location()
+            m.head.classification_head = SSDClassificationHead(in_channels, num_anchors, num_classes)
+            return m
+        wb = torchvision.models.VGG16_Weights.DEFAULT if init_mode == "backbone" else None
+        return ssd300_vgg16(
+            weights=None,
+            weights_backbone=wb,
+            num_classes=num_classes,
+            score_thresh=0.001,
+            detections_per_img=300,
+        )
+
+    if model_name == "ssdlite320_mobilenet_v3":
+        if init_mode == "coco":
+            m = ssdlite320_mobilenet_v3_large(
+                weights=SSDLite320_MobileNet_V3_Large_Weights.DEFAULT,
+                score_thresh=0.001,
+                detections_per_img=300,
+            )
+            # Replace classification head for nc + 1 classes
+            from torchvision.models.detection.ssdlite import SSDLiteClassificationHead
+            from functools import partial
+
+            in_channels = [672, 480, 512, 256, 256, 128]
+            num_anchors = m.anchor_generator.num_anchors_per_location()
+            norm_layer = partial(torch.nn.BatchNorm2d, eps=0.001, momentum=0.03)
+            m.head.classification_head = SSDLiteClassificationHead(
+                in_channels, num_anchors, num_classes, norm_layer=norm_layer
+            )
+            return m
+        wb = torchvision.models.MobileNet_V3_Large_Weights.DEFAULT if init_mode == "backbone" else None
+        return ssdlite320_mobilenet_v3_large(
+            weights=None,
+            weights_backbone=wb,
+            num_classes=num_classes,
+            score_thresh=0.001,
+            detections_per_img=300,
+        )
+
+    raise ValueError(f"Unknown torchvision model: {model_name}")
+
+
+def evaluate_det_predictions(
+    det_records: list[tuple[torch.Tensor, torch.Tensor, torch.Tensor]],
+    names: list[str],
+    *,
+    eval_conf_thres: float = 0.25,
+    match_iou_thres: float = 0.5,
+    tiny_thres: float = 16.0,
+) -> dict[str, Any]:
+    """Compute unified mAP50, mAP50-95, P, R, <16px recall, and TP/FP/FN @ conf=0.25."""
+    iouv = torch.linspace(0.5, 0.95, 10)
+    stats: list[tuple[np.ndarray, ...]] = []
+
+    tiny_gt = tiny_hit = 0
+    small_gt = small_hit = 0
+    tp_at_conf = fp_at_conf = fn_at_conf = 0
+
+    for det_xyxy_conf_cls, gt_xyxy, gt_cls in det_records:
+        det = det_xyxy_conf_cls.detach().cpu().float()
+        gt_b = gt_xyxy.detach().cpu().float()
+        gt_c = gt_cls.detach().cpu().float()
+
+        correct = process_batch(det, gt_b, gt_c, iouv)
+        if det.numel() > 0:
+            stats.append((correct, det[:, 4].numpy(), det[:, 5].numpy(), gt_c.numpy()))
+        else:
+            stats.append((correct, np.zeros(0), np.zeros(0), gt_c.numpy()))
+
+        # Scale & TP/FP/FN breakdown at working confidence threshold
+        det_h = det[det[:, 4] >= eval_conf_thres] if det.numel() > 0 else det
+        n_gt = gt_b.shape[0]
+        n_det = det_h.shape[0]
+        gt_matched = [False] * n_gt
+        if n_gt > 0 and n_det > 0:
+            iou_mat = box_iou(gt_b, det_h[:, :4])
+            same_cls = gt_c.view(-1, 1) == det_h[:, 5].view(1, -1)
+            iou_mat = iou_mat * same_cls.float()
+            # Greedy 1-to-1 matching by IoU descending (same as analyze_heads/fn)
+            pairs = []
+            for gi in range(n_gt):
+                for di in range(n_det):
+                    v = float(iou_mat[gi, di])
+                    if v >= match_iou_thres:
+                        pairs.append((v, gi, di))
+            pairs.sort(key=lambda x: x[0], reverse=True)
+            det_used = set()
+            for _, gi, di in pairs:
+                if not gt_matched[gi] and di not in det_used:
+                    gt_matched[gi] = True
+                    det_used.add(di)
+            tp = len(det_used)
+            fp_at_conf += n_det - tp
+            tp_at_conf += tp
+            fn_at_conf += n_gt - tp
+        else:
+            fp_at_conf += n_det
+            fn_at_conf += n_gt
+
+        for gi in range(n_gt):
+            side = float(max(gt_b[gi, 2] - gt_b[gi, 0], gt_b[gi, 3] - gt_b[gi, 1]))
+            if side < tiny_thres:
+                tiny_gt += 1
+                if gt_matched[gi]:
+                    tiny_hit += 1
+            elif side < 32.0:
+                small_gt += 1
+                if gt_matched[gi]:
+                    small_hit += 1
+
+    res = summarize_stats(stats, names, with_curves=False)
+    res["num_images"] = len(det_records)
+    res["tiny_gt"] = tiny_gt
+    res["tiny_recall"] = (tiny_hit / tiny_gt) if tiny_gt > 0 else 0.0
+    res["small_16_32_recall"] = (small_hit / small_gt) if small_gt > 0 else 0.0
+    res["tp_at_conf"] = tp_at_conf
+    res["fp_at_conf"] = fp_at_conf
+    res["fn_at_conf"] = fn_at_conf
+    return res
+
+
+def _estimate_tv_flops_and_latency(
+    model: torch.nn.Module,
+    img_size: int,
+    device: torch.device,
+    *,
+    warmup: int = 10,
+    runs: int = 50,
+) -> dict[str, Any]:
+    """Measure trainable/total params, FLOPs (G), and batch=1 forward latency (ms)."""
+    model.eval()
+    params_total = sum(p.numel() for p in model.parameters())
+    x = [torch.rand(3, img_size, img_size, device=device)]
+    gflops: float | None = None
+    try:
+        from torch.utils.flop_counter import FlopCounterMode
+
+        with torch.no_grad(), FlopCounterMode(display=False) as fc:
+            _ = model(x)
+        gflops = round(fc.get_total_flops() / 1e9, 3)
+    except Exception:
+        gflops = None
+
+    times_ms: list[float] = []
+    with torch.no_grad():
+        for _ in range(warmup):
+            _ = model(x)
+            if device.type == "cuda":
+                torch.cuda.synchronize()
+        for _ in range(runs):
+            if device.type == "cuda":
+                torch.cuda.synchronize()
+            t0 = time.perf_counter()
+            _ = model(x)
+            if device.type == "cuda":
+                torch.cuda.synchronize()
+            times_ms.append((time.perf_counter() - t0) * 1000.0)
+
+    mean_ms = statistics.mean(times_ms)
+    return {
+        "params_total": int(params_total),
+        "params_m": round(params_total / 1e6, 3),
+        "gflops": gflops,
+        "latency_mean_ms": round(mean_ms, 3),
+        "latency_median_ms": round(statistics.median(times_ms), 3),
+        "fps": round(1000.0 / max(mean_ms, 1e-6), 1),
+    }
+
+
+@torch.no_grad()
+def _collect_tv_predictions(
+    model: torch.nn.Module,
+    loader: DataLoader,
+    device: torch.device,
+    img_size: int,
+) -> list[tuple[torch.Tensor, torch.Tensor, torch.Tensor]]:
+    model.eval()
+    records: list[tuple[torch.Tensor, torch.Tensor, torch.Tensor]] = []
+    for imgs, targets in loader:
+        img_list = [im.to(device, non_blocking=True).float() / 255.0 for im in imgs]
+        preds = model(img_list)
+        for bi, out in enumerate(preds):
+            rows = targets[targets[:, 0] == bi]
+            gt_b = xywh2xyxy(rows[:, 2:6]) * float(img_size) if rows.numel() > 0 else torch.zeros((0, 4))
+            gt_c = rows[:, 1] if rows.numel() > 0 else torch.zeros((0,))
+            boxes = out["boxes"].detach().cpu()
+            scores = out["scores"].detach().cpu()
+            labels = out["labels"].detach().cpu()
+            keep = labels > 0
+            if keep.any():
+                det = torch.cat(
+                    [boxes[keep], scores[keep].unsqueeze(1), (labels[keep] - 1).float().unsqueeze(1)],
+                    dim=1,
+                )
+            else:
+                det = torch.zeros((0, 6), dtype=torch.float32)
+            records.append((det, gt_b.cpu(), gt_c.cpu()))
+    return records
+
+
+def run_torchvision_baseline(args: argparse.Namespace, data_dir: Path, run_dir: Path) -> dict[str, Any]:
+    """Train and evaluate Faster R-CNN / SSD300 / SSDLite320 on Det_Fly protocol."""
+    device = resolve_device(args.device)
+    nc, names = load_dataset_meta(data_dir)
+    img_size = int(args.img_size)
+    epochs = int(args.epochs)
+    batch_size = int(args.batch_size)
+    num_workers = int(args.num_workers)
+
+    train_ds = YoloDetDataset(
+        data_dir / "images" / "train",
+        data_dir / "labels" / "train",
+        img_size,
+        train=True,
+        mosaic_prob=0.0 if args.no_augment else args.mosaic_prob,
+        fliplr=0.0 if args.no_augment else 0.5,
+    )
+    val_ds = YoloDetDataset(data_dir / "images" / "val", data_dir / "labels" / "val", img_size, train=False)
+    test_ds = YoloDetDataset(data_dir / "images" / "test", data_dir / "labels" / "test", img_size, train=False)
+
+    train_loader = DataLoader(
+        train_ds,
+        batch_size=batch_size,
+        shuffle=True,
+        num_workers=num_workers,
+        pin_memory=(device.type == "cuda"),
+        collate_fn=collate_fn,
+    )
+    val_loader = DataLoader(
+        val_ds, batch_size=batch_size, shuffle=False, num_workers=num_workers, collate_fn=collate_fn
+    )
+    test_loader = DataLoader(
+        test_ds, batch_size=batch_size, shuffle=False, num_workers=num_workers, collate_fn=collate_fn
+    )
+
+    model = build_torchvision_detector(args.model, nc=nc, img_size=img_size, init_mode=args.init_mode).to(device)
+    default_lr = 0.005 if "ssd" in args.model else 0.01
+    lr = float(args.lr if args.lr is not None else default_lr)
+    params = [p for p in model.parameters() if p.requires_grad]
+    optimizer = torch.optim.SGD(params, lr=lr, momentum=0.9, weight_decay=1e-4)
+
+    total_batches = len(train_loader)
+    max_batches = max(1, math.ceil(total_batches * 0.2)) if args.fast else total_batches
+    total_steps = max(1, epochs * max_batches)
+    warmup_steps = min(max_batches, max(1, total_steps // 10))
+
+    def lr_lambda(step: int) -> float:
+        if step < warmup_steps:
+            return max(0.05, (step + 1) / warmup_steps)
+        prog = (step - warmup_steps) / max(1, total_steps - warmup_steps)
+        return max(0.01, 0.5 * (1.0 + math.cos(math.pi * prog)))
+
+    scheduler = torch.optim.lr_scheduler.LambdaLR(optimizer, lr_lambda=lr_lambda)
+
+    ckpt_dir = run_dir / "checkpoints"
+    ckpt_dir.mkdir(parents=True, exist_ok=True)
+    best_path = ckpt_dir / "best.pth"
+    last_path = ckpt_dir / "last.pth"
+
+    log_lines: list[str] = []
+
+    def log(msg: str) -> None:
+        print(msg, flush=True)
+        log_lines.append(msg)
+
+    log(
+        f"Baseline {args.model} | init={args.init_mode} | data={data_dir} | "
+        f"ep={epochs} bs={batch_size} lr={lr} fast={args.fast} device={device}"
+    )
+
+    best_map = -1.0
+    best_epoch = 0
+    val_interval = 5 if epochs >= 10 else 1
+
+    for ep in range(1, epochs + 1):
+        model.train()
+        if ep > max(1, epochs - 10):
+            train_ds.mosaic_prob = 0.0
+        t0 = time.perf_counter()
+        loss_acc = 0.0
+        steps_ep = 0
+        for bi, (imgs, targets) in enumerate(train_loader):
+            if bi >= max_batches:
+                break
+            img_list = [im.to(device, non_blocking=True).float() / 255.0 for im in imgs]
+            tv_targets = _yolo_targets_to_tv_list(targets, len(img_list), img_size, device)
+            loss_dict = model(img_list, tv_targets)
+            losses = sum(loss_dict.values())
+            if not torch.isfinite(losses):
+                log(f"[warn] non-finite loss at ep={ep} step={bi}: {loss_dict}")
+                optimizer.zero_grad(set_to_none=True)
+                continue
+            optimizer.zero_grad(set_to_none=True)
+            losses.backward()
+            torch.nn.utils.clip_grad_norm_(params, 10.0)
+            optimizer.step()
+            scheduler.step()
+            loss_acc += float(losses.detach())
+            steps_ep += 1
+
+        avg_loss = loss_acc / max(1, steps_ep)
+        dt = time.perf_counter() - t0
+        log(f"[E{ep:03d}/{epochs}] train loss={avg_loss:.4f} lr={optimizer.param_groups[0]['lr']:.2e} ({dt:.1f}s)")
+
+        should_val = (ep % val_interval == 0) or (ep > epochs - 10) or (ep == epochs)
+        if should_val:
+            val_recs = _collect_tv_predictions(model, val_loader, device, img_size)
+            vm = evaluate_det_predictions(val_recs, names)
+            log(
+                f"  [val] mAP50={vm['map50']*100:.2f}% mAP50-95={vm['map']*100:.2f}% "
+                f"P={vm['precision']*100:.2f}% R={vm['recall']*100:.2f}% <16px={vm['tiny_recall']*100:.2f}%"
+            )
+            if vm["map"] >= best_map:
+                best_map = float(vm["map"])
+                best_epoch = ep
+                torch.save({"model": model.state_dict(), "epoch": ep, "nc": nc, "names": names}, best_path)
+
+    torch.save({"model": model.state_dict(), "epoch": epochs, "nc": nc, "names": names}, last_path)
+    if best_path.is_file():
+        ckpt = torch.load(best_path, map_location="cpu", weights_only=False)
+        model.load_state_dict(ckpt["model"])
+    model.to(device).eval()
+
+    val_res = evaluate_det_predictions(_collect_tv_predictions(model, val_loader, device, img_size), names)
+    test_res = evaluate_det_predictions(_collect_tv_predictions(model, test_loader, device, img_size), names)
+    cost = _estimate_tv_flops_and_latency(
+        model, img_size, device, warmup=args.latency_warmup, runs=args.latency_runs
+    )
+
+    log(
+        f"[FINAL best@E{best_epoch}] test mAP50={test_res['map50']*100:.2f}% "
+        f"mAP50-95={test_res['map']*100:.2f}% P={test_res['precision']*100:.2f}% R={test_res['recall']*100:.2f}% "
+        f"<16px={test_res['tiny_recall']*100:.2f}% TP/FP/FN={test_res['tp_at_conf']}/{test_res['fp_at_conf']}/{test_res['fn_at_conf']} | "
+        f"params={cost['params_m']}M FLOPs={cost['gflops']}G lat={cost['latency_mean_ms']}ms ({cost['fps']} FPS)"
+    )
+    (run_dir / "train.log").write_text("\n".join(log_lines) + "\n", encoding="utf-8")
+
+    return {
+        "framework": "torchvision",
+        "model": args.model,
+        "init_mode": args.init_mode,
+        "run_name": run_dir.name,
+        "data_dir": str(data_dir),
+        "img_size": img_size,
+        "epochs": epochs,
+        "fast": bool(args.fast),
+        "best_epoch": best_epoch,
+        "cost": cost,
+        "eval": {"val": val_res, "test": test_res},
+        "status": "completed",
+    }
+
+
+def run_ultralytics_rtdetr(args: argparse.Namespace, data_dir: Path, run_dir: Path) -> dict[str, Any]:
+    """Train and evaluate official Ultralytics RT-DETR under exact Det_Fly 640x640 protocol."""
+    try:
+        from ultralytics import RTDETR
+    except ImportError as exc:
+        raise ImportError(
+            "未安装 ultralytics，无法运行 RT-DETR。请先运行 `pip install -r requirements.txt` 安装。"
+        ) from exc
+
+    device = resolve_device(args.device)
+    nc, names = load_dataset_meta(data_dir)
+    img_size = int(args.img_size)
+    epochs = int(args.epochs)
+    batch_size = int(args.batch_size)
+
+    if args.ultralytics_spec:
+        spec = args.ultralytics_spec
+    elif args.model == "rtdetr_l":
+        spec = "rtdetr-l.pt" if args.init_mode == "coco" else "rtdetr-l.yaml"
+    elif args.model == "rtdetr_x":
+        spec = "rtdetr-x.pt" if args.init_mode == "coco" else "rtdetr-x.yaml"
+    else:
+        raise ValueError("rtdetr_custom requires --ultralytics-spec")
+
+    data_yaml_p = run_dir / "ultralytics_data.yaml"
+    data_yaml_p.write_text(
+        "\n".join(
+            [
+                f"path: {data_dir.resolve()}",
+                "train: images/train",
+                "val: images/val",
+                "test: images/test",
+                f"nc: {nc}",
+                f"names: {names}",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    model = RTDETR(spec)
+    train_kwargs: dict[str, Any] = {
+        "data": str(data_yaml_p),
+        "epochs": epochs,
+        "imgsz": img_size,
+        "batch": batch_size,
+        "seed": args.seed,
+        "workers": args.num_workers,
+        "device": 0 if device.type == "cuda" else "cpu",
+        "project": str(run_dir),
+        "name": "ultralytics_train",
+        "exist_ok": True,
+        "fraction": 0.2 if args.fast else 1.0,
+        "amp": bool(args.amp),
+        "verbose": True,
+    }
+    model.train(**train_kwargs)
+
+    best_pt = run_dir / "ultralytics_train" / "weights" / "best.pt"
+    if not best_pt.is_file():
+        best_pt = run_dir / "ultralytics_train" / "weights" / "last.pt"
+    eval_model = RTDETR(str(best_pt))
+
+    def collect_rtdetr(split_name: str) -> list[tuple[torch.Tensor, torch.Tensor, torch.Tensor]]:
+        ds = YoloDetDataset(data_dir / "images" / split_name, data_dir / "labels" / split_name, img_size, train=False)
+        recs: list[tuple[torch.Tensor, torch.Tensor, torch.Tensor]] = []
+        for idx in range(len(ds)):
+            im_u8, lbl = ds[idx]
+            # YoloDetDataset returns RGB uint8 CHW; Ultralytics expects HWC BGR numpy or RGB PIL
+            im_bgr = im_u8.permute(1, 2, 0).numpy()[:, :, ::-1].copy()
+            res = eval_model.predict(
+                source=im_bgr,
+                imgsz=img_size,
+                conf=0.001,
+                iou=0.7,
+                max_det=300,
+                device=0 if device.type == "cuda" else "cpu",
+                verbose=False,
+            )[0]
+            if res.boxes is not None and len(res.boxes) > 0:
+                det = torch.cat(
+                    [
+                        res.boxes.xyxy.detach().cpu(),
+                        res.boxes.conf.detach().cpu().unsqueeze(1),
+                        res.boxes.cls.detach().cpu().unsqueeze(1),
+                    ],
+                    dim=1,
+                )
+            else:
+                det = torch.zeros((0, 6), dtype=torch.float32)
+            gt_b = xywh2xyxy(lbl[:, 1:5]) * float(img_size) if lbl.numel() > 0 else torch.zeros((0, 4))
+            gt_c = lbl[:, 0] if lbl.numel() > 0 else torch.zeros((0,))
+            recs.append((det, gt_b, gt_c))
+        return recs
+
+    val_res = evaluate_det_predictions(collect_rtdetr("val"), names)
+    test_res = evaluate_det_predictions(collect_rtdetr("test"), names)
+
+    pt_mod = eval_model.model.to(device).eval()
+    params_total = sum(p.numel() for p in pt_mod.parameters())
+    x_bench = torch.rand(1, 3, img_size, img_size, device=device)
+    gflops: float | None = None
+    try:
+        from torch.utils.flop_counter import FlopCounterMode
+
+        with torch.no_grad(), FlopCounterMode(display=False) as fc:
+            _ = pt_mod(x_bench)
+        gflops = round(fc.get_total_flops() / 1e9, 3)
+    except Exception:
+        gflops = None
+
+    times_ms: list[float] = []
+    with torch.no_grad():
+        for _ in range(args.latency_warmup):
+            _ = pt_mod(x_bench)
+            if device.type == "cuda":
+                torch.cuda.synchronize()
+        for _ in range(args.latency_runs):
+            if device.type == "cuda":
+                torch.cuda.synchronize()
+            t0 = time.perf_counter()
+            _ = pt_mod(x_bench)
+            if device.type == "cuda":
+                torch.cuda.synchronize()
+            times_ms.append((time.perf_counter() - t0) * 1000.0)
+    mean_ms = statistics.mean(times_ms)
+    cost = {
+        "params_total": int(params_total),
+        "params_m": round(params_total / 1e6, 3),
+        "gflops": gflops,
+        "latency_mean_ms": round(mean_ms, 3),
+        "latency_median_ms": round(statistics.median(times_ms), 3),
+        "fps": round(1000.0 / max(mean_ms, 1e-6), 1),
+    }
+
+    return {
+        "framework": "ultralytics",
+        "model": args.model,
+        "spec": spec,
+        "init_mode": args.init_mode,
+        "run_name": run_dir.name,
+        "data_dir": str(data_dir),
+        "img_size": img_size,
+        "epochs": epochs,
+        "fast": bool(args.fast),
+        "cost": cost,
+        "eval": {"val": val_res, "test": test_res},
+        "status": "completed",
+    }
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("-m", "--model", choices=ALL_MODELS, required=True)
+    p.add_argument("--data-dir", type=Path, default=Path("data/Det_Fly"))
+    p.add_argument("--out-root", type=Path, default=PROJECT_DIR / "baselines" / "external")
+    p.add_argument("--init-mode", choices=("scratch", "backbone", "coco"), default="scratch")
+    p.add_argument("--ultralytics-spec", default="", help="Override Ultralytics model spec (.yaml or .pt)")
+    p.add_argument("--img-size", type=int, default=640)
+    p.add_argument("--epochs", type=int, default=50)
+    p.add_argument("--batch-size", type=int, default=16)
+    p.add_argument("--lr", type=float, default=None)
+    p.add_argument("--num-workers", type=int, default=8)
+    p.add_argument("--seed", type=int, default=42)
+    p.add_argument("--mosaic-prob", type=float, default=0.0)
+    p.add_argument("--no-augment", action="store_true")
+    p.add_argument("--fast", action="store_true")
+    p.add_argument("--amp", action="store_true")
+    p.add_argument("--device", default="cuda")
+    p.add_argument("--latency-warmup", type=int, default=10)
+    p.add_argument("--latency-runs", type=int, default=50)
+    return p.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
+    set_seed(args.seed)
+    data_dir = args.data_dir.expanduser()
+    if not data_dir.is_absolute():
+        data_dir = (ROOT / data_dir).resolve()
+    out_root = args.out_root.expanduser()
+    if not out_root.is_absolute():
+        out_root = (ROOT / out_root).resolve()
+
+    today = datetime.now().strftime("%Y-%m-%d")
+    model_dir = out_root / args.model
+    base_name = f"{today}_001_{args.model}_{args.init_mode}_seed{args.seed}{'_fast' if args.fast else ''}_V1"
+    run_name = unique_run_name(model_dir, base_name)
+    run_dir = model_dir / run_name
+    run_dir.mkdir(parents=True, exist_ok=True)
+
+    if args.model in TV_MODELS:
+        summary = run_torchvision_baseline(args, data_dir, run_dir)
+    else:
+        summary = run_ultralytics_rtdetr(args, data_dir, run_dir)
+
+    (run_dir / "summary.json").write_text(json.dumps(summary, indent=2, ensure_ascii=False), encoding="utf-8")
+    print(f"Saved baseline summary -> {run_dir / 'summary.json'}", flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

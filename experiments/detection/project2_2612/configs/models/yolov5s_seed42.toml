@@ -1,0 +1,38 @@
+# YOLOv5s 标准 Anchor-Based 基线，随机种子 42。
+# 显式覆盖 global.toml 中的 loss，对齐 YOLOv5Loss 所需 box/obj/cls/balance 口径。
+
+[experiments]
+name = "{date}_001_YOLOv5s_seed42_V1"
+description = "{date} | YOLOv5s | seed=42 | Det_Fly | 100 epochs"
+
+[model]
+arch = "yolov5"
+display_name = "YOLOv5s"
+
+[model.params]
+variant = "s"
+
+[loss]
+box = 0.05
+obj = 1.0
+cls = 0.5
+anchor_t = 4.0
+balance = [4.0, 1.0, 0.4]
+obj_pw = 1.0
+cls_pw = 1.0
+
+[hyperparameters]
+optimizer = "sgd"
+learning_rate = 0.01
+momentum = 0.937
+weight_decay = 0.0005
+num_epochs = 100
+lr_scheduler = "linear"
+lr_final_factor = 0.01
+warmup_epochs = 3.0
+warmup_bias_lr = 0.1
+warmup_momentum = 0.8
+
+[train]
+seed = 42
+amp = false
