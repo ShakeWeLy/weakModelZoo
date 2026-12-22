@@ -38,14 +38,14 @@ class DetectionDistillLoss(nn.Module):
         nc: int = 1,
         reg_max: int = 16,
         feat_mode: str = "cwd",
-        feat_gain: float = 1.0,
-        dfl_gain: float = 1.5,
-        cls_gain: float = 1.0,
-        temp_feat: float = 4.0,
+        feat_gain: float = 0.25,
+        dfl_gain: float = 0.5,
+        cls_gain: float = 0.25,
+        temp_feat: float = 2.0,
         temp_dfl: float = 2.0,
         temp_cls: float = 2.0,
         fg_mask_weight: float = 4.0,
-        bg_mask_weight: float = 0.25,
+        bg_mask_weight: float = 0.5,
         fg_cls_weight: float = 4.0,
         hard_bg_cls_weight: float = 2.0,
         hard_bg_thres: float = 0.05,
@@ -158,22 +158,20 @@ class DetectionDistillLoss(nn.Module):
 
             # 轻量 3×3 最大池化微扩前景核，让 P2 边缘上下文同步进入特征蒸馏域
             halo = F.max_pool2d(level_fg, kernel_size=3, stride=1, padding=1)
-            spatial_w = (
-                self.bg_mask_weight
-                + (self.fg_mask_weight - self.bg_mask_weight) * halo
-            )
-            spatial_w = spatial_w / spatial_w.mean(dim=(2, 3), keepdim=True).clamp(min=1e-6)
+            raw_w = self.bg_mask_weight + (self.fg_mask_weight - self.bg_mask_weight) * halo
+            # 在 softmax 之外做掩膜加权，避免前置乘子扭曲 softmax 分布尖锐度与梯度尺度
+            spatial_w = (raw_w / raw_w.mean(dim=(2, 3), keepdim=True).clamp(min=1e-6)).clamp(max=8.0)
 
             sf_aligned = proj(s_f.float())
             tf = t_f.detach().float()
 
             if self.feat_mode == "cwd":
-                # 通道级空间归一化 KL 散度（用前缀空间权重调节前景响应比重）
-                sf_flat = (sf_aligned * spatial_w).flatten(2) / self.temp_feat
-                tf_flat = (tf * spatial_w).flatten(2) / self.temp_feat
+                sf_flat = sf_aligned.flatten(2) / self.temp_feat
+                tf_flat = tf.flatten(2) / self.temp_feat
                 p_t = F.softmax(tf_flat, dim=-1)
                 log_p_s = F.log_softmax(sf_flat, dim=-1)
-                kl = (p_t * (p_t.clamp(min=1e-8).log() - log_p_s)).sum(dim=-1).mean()
+                kl_hw = p_t * (p_t.clamp(min=1e-8).log() - log_p_s)  # (B, C, HW)
+                kl = (kl_hw * spatial_w.flatten(2)).sum(dim=-1).mean()
                 total = total + kl * (self.temp_feat ** 2)
             else:
                 diff2 = (sf_aligned - tf).square() * spatial_w

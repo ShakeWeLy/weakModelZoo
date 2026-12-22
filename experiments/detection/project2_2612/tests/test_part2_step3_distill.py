@@ -136,6 +136,7 @@ def test_detection_distill_loss_gradients_and_tiny_fallback(feat_mode: str, s_ch
     assert torch.isfinite(loss) and loss.item() > 0.0
     assert items.shape == (3,)
     assert (items >= 0).all()
+    assert items[0].item() < 3.0  # 验证修复后 kd_feat 量级平稳不爆炸
     loss.backward()
     assert s_preds["boxes"].grad is not None and s_preds["scores"].grad is not None and s_preds["feats"][0].grad is not None
 
@@ -182,14 +183,14 @@ def test_end_to_end_nano_prune_and_distill_cli(tmp_path: Path) -> None:
             min_ch=16,
             no_kd=False,
             feat_mode="cwd",
-            feat_gain=1.0,
-            dfl_gain=1.5,
-            cls_gain=1.0,
-            temp_feat=4.0,
+            feat_gain=0.25,
+            dfl_gain=0.5,
+            cls_gain=0.25,
+            temp_feat=2.0,
             temp_dfl=2.0,
             temp_cls=2.0,
             fg_mask_weight=4.0,
-            bg_mask_weight=0.25,
+            bg_mask_weight=0.5,
             fg_cls_weight=4.0,
             hard_bg_cls_weight=2.0,
             hard_bg_thres=0.05,

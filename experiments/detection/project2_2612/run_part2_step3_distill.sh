@@ -71,9 +71,9 @@ EXPORT_AFTER="${EXPORT_AFTER:-0}"
 EXPORT_ENGINES="${EXPORT_ENGINES:-fp16}"
 
 FEAT_MODE="${FEAT_MODE:-cwd}"
-FEAT_GAIN="${FEAT_GAIN:-1.0}"
-DFL_GAIN="${DFL_GAIN:-1.5}"
-CLS_GAIN="${CLS_GAIN:-1.0}"
+FEAT_GAIN="${FEAT_GAIN:-0.25}"
+DFL_GAIN="${DFL_GAIN:-0.5}"
+CLS_GAIN="${CLS_GAIN:-0.25}"
 
 # 自动定位最新已完成的基座、Teacher 与 UltraTiny run 目录
 CV3W128_BASE="${CV3W128_BASE:-$ROOT/$PROJ/runs/YOLO11_official_p2_lite5_clsgain_nwd_cv3w128/2026-12-18_001_YOLO11s_official_p2_lite5_clsgain_nwd_cv3w128_seed42_V1}"
