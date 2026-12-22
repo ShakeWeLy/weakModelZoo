@@ -590,65 +590,113 @@ def _bench_pt_module(
 
 
 def _try_export_ultralytics_trt(
-    eval_model: Any,
+    best_pt: Path,
     img_size: int,
     device: torch.device,
     *,
     warmup: int = 20,
     runs: int = 100,
+    timeout_sec: int = 300,
 ) -> dict[str, Any]:
-    """Best-effort ONNX + TensorRT FP16 export & latency check (never aborts a completed train run)."""
+    """Best-effort single-pass ONNX + TensorRT FP16 export & latency check in a guarded subprocess.
+
+    Running in a subprocess with ``timeout_sec`` guarantees a hung C++ TensorRT builder cannot stall
+    an unattended overnight training queue.
+    """
+    import importlib.util
+    import subprocess
+
     out: dict[str, Any] = {}
     if device.type != "cuda":
         return {"skipped": "non-cuda device"}
+    if not best_pt.is_file():
+        return {"skipped": f"missing weights: {best_pt}"}
+
+    has_slim = importlib.util.find_spec("onnxslim") is not None
+    print(
+        f"  [export] Building ONNX + TRT FP16 in subprocess (simplify={has_slim}, timeout={timeout_sec}s) ...",
+        flush=True,
+    )
+    t0 = time.perf_counter()
+    worker = r"""
+import json, statistics, sys, time
+from pathlib import Path
+import numpy as np
+import torch
+from ultralytics import YOLO
+
+best_pt, img_size, warmup, runs, has_slim = Path(sys.argv[1]), int(sys.argv[2]), int(sys.argv[3]), int(sys.argv[4]), sys.argv[5] == "1"
+res = {}
+m = YOLO(str(best_pt))
+# Single-pass export: format='engine' generates best.onnx automatically first, then compiles best.engine.
+try:
+    eng_p = Path(str(m.export(format="engine", imgsz=img_size, half=True, device=0, simplify=has_slim, opset=17)))
+    onnx_p = best_pt.with_suffix(".onnx")
+    if onnx_p.is_file():
+        res["onnx_path"] = str(onnx_p)
+        res["onnx_mb"] = round(onnx_p.stat().st_size / 1e6, 2)
+    if eng_p.is_file():
+        res["trt_fp16_path"] = str(eng_p)
+        res["trt_fp16_mb"] = round(eng_p.stat().st_size / 1e6, 2)
+        eng_model = YOLO(str(eng_p))
+        eng_model.predict(source=np.zeros((img_size, img_size, 3), dtype=np.uint8), imgsz=img_size, device=0, verbose=False)
+        backend = eng_model.predictor.model
+        use_fp16 = bool(getattr(backend, "fp16", False))
+        x = torch.rand(1, 3, img_size, img_size, device="cuda:0", dtype=torch.half if use_fp16 else torch.float32)
+        with torch.no_grad():
+            for _ in range(warmup):
+                _ = backend(x)
+                torch.cuda.synchronize()
+            ts = []
+            for _ in range(runs):
+                torch.cuda.synchronize()
+                t0 = time.perf_counter()
+                _ = backend(x)
+                torch.cuda.synchronize()
+                ts.append((time.perf_counter() - t0) * 1000.0)
+        mean_ms = statistics.mean(ts)
+        res["trt_fp16_mean_ms"] = round(mean_ms, 4)
+        res["trt_fp16_median_ms"] = round(statistics.median(ts), 4)
+        res["trt_fp16_fps"] = round(1000.0 / max(mean_ms, 1e-6), 1)
+except Exception as exc:
+    res["trt_fp16_error"] = f"{type(exc).__name__}: {exc}"
+    onnx_p = best_pt.with_suffix(".onnx")
+    if onnx_p.is_file():
+        res["onnx_path"] = str(onnx_p)
+        res["onnx_mb"] = round(onnx_p.stat().st_size / 1e6, 2)
+    else:
+        try:
+            op = Path(str(m.export(format="onnx", imgsz=img_size, opset=17, simplify=has_slim, dynamic=False)))
+            if op.is_file():
+                res["onnx_path"] = str(op)
+                res["onnx_mb"] = round(op.stat().st_size / 1e6, 2)
+        except Exception as exc2:
+            res["onnx_error"] = f"{type(exc2).__name__}: {exc2}"
+print("__EXPORT_JSON__:" + json.dumps(res), flush=True)
+"""
     try:
-        print(f"  [export] Exporting ONNX (imgsz={img_size}, opset=17) ...", flush=True)
-        onnx_p = Path(
-            str(eval_model.export(format="onnx", imgsz=img_size, opset=17, simplify=True, dynamic=False))
+        proc = subprocess.run(
+            [sys.executable, "-c", worker, str(best_pt), str(img_size), str(warmup), str(runs), "1" if has_slim else "0"],
+            capture_output=True,
+            text=True,
+            timeout=timeout_sec,
         )
+        for line in (proc.stdout or "").splitlines():
+            if line.startswith("__EXPORT_JSON__:"):
+                out = json.loads(line.split("__EXPORT_JSON__:", 1)[1])
+        if not out:
+            out["trt_fp16_error"] = f"subprocess rc={proc.returncode}: {(proc.stderr or proc.stdout)[-400:]}"
+        print(f"  [export] finished in {time.perf_counter() - t0:.1f}s -> {out}", flush=True)
+    except subprocess.TimeoutExpired:
+        out["trt_fp16_error"] = f"TimeoutExpired (>{timeout_sec}s)"
+        onnx_p = best_pt.with_suffix(".onnx")
         if onnx_p.is_file():
             out["onnx_path"] = str(onnx_p)
             out["onnx_mb"] = round(onnx_p.stat().st_size / 1e6, 2)
-    except Exception as exc:
-        out["onnx_error"] = f"{type(exc).__name__}: {exc}"
-
-    try:
-        from ultralytics import YOLO
-
-        print(f"  [export] Building TensorRT FP16 engine (imgsz={img_size}, may take 1-2 min) ...", flush=True)
-        eng_p = Path(
-            str(eval_model.export(format="engine", imgsz=img_size, half=True, device=0, simplify=True, opset=17))
-        )
-        if eng_p.is_file():
-            out["trt_fp16_path"] = str(eng_p)
-            out["trt_fp16_mb"] = round(eng_p.stat().st_size / 1e6, 2)
-            # Measure TRT inference via Ultralytics AutoBackend forward pass (pure forward, excl. NMS)
-            eng_model = YOLO(str(eng_p))
-            eng_model.predict(
-                source=np.zeros((img_size, img_size, 3), dtype=np.uint8),
-                imgsz=img_size,
-                device=0,
-                verbose=False,
-            )
-            backend = eng_model.predictor.model
-            x_fp16 = torch.rand(1, 3, img_size, img_size, device=device, dtype=torch.half)
-            with torch.no_grad():
-                for _ in range(warmup):
-                    _ = backend(x_fp16)
-                    torch.cuda.synchronize()
-                ts: list[float] = []
-                for _ in range(runs):
-                    torch.cuda.synchronize()
-                    t0 = time.perf_counter()
-                    _ = backend(x_fp16)
-                    torch.cuda.synchronize()
-                    ts.append((time.perf_counter() - t0) * 1000.0)
-            mean_ms = statistics.mean(ts)
-            out["trt_fp16_mean_ms"] = round(mean_ms, 4)
-            out["trt_fp16_median_ms"] = round(statistics.median(ts), 4)
-            out["trt_fp16_fps"] = round(1000.0 / max(mean_ms, 1e-6), 1)
+        print(f"  [export] TIMEOUT after {timeout_sec}s (skipped TRT, continuing queue cleanly!)", flush=True)
     except Exception as exc:
         out["trt_fp16_error"] = f"{type(exc).__name__}: {exc}"
+        print(f"  [export] ERROR: {out['trt_fp16_error']}", flush=True)
     return out
 
 
@@ -796,7 +844,7 @@ def run_ultralytics_yolo(args: argparse.Namespace, data_dir: Path, run_dir: Path
         do_fuse=True,
     )
     export_info = (
-        _try_export_ultralytics_trt(eval_model, img_size, device, warmup=args.latency_warmup, runs=args.latency_runs)
+        _try_export_ultralytics_trt(best_pt, img_size, device, warmup=args.latency_warmup, runs=args.latency_runs)
         if args.export_trt
         else {}
     )
