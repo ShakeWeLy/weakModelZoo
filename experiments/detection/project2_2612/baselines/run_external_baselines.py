@@ -6,10 +6,13 @@ Supports:
       * ``fasterrcnn_r50_fpn`` (Faster R-CNN ResNet50-FPN-v2)
       * ``ssd300_vgg16`` (SSD300 VGG16)
       * ``ssdlite320_mobilenet_v3`` (SSDLite320 MobileNetV3-Large)
-  - Official Ultralytics Transformer baseline:
+  - Official Ultralytics Transformer & YOLO baselines:
       * ``rtdetr_l`` (RT-DETR-L, scratch ``rtdetr-l.yaml`` or pretrained ``rtdetr-l.pt``)
       * ``rtdetr_x`` (RT-DETR-X)
       * ``rtdetr_custom`` (pass ``--ultralytics-spec <path_or_name>``)
+      * ``yolo11s_true``, ``yolo11n_true``, ``yolov10n_true``, ``yolov10s_true``,
+        ``yolov8n_true``, ``yolov8s_true``, ``yolov5n_true``, ``yolov5s_true``,
+        ``yolo11n_p2``, ``yolov8n_p2``, ``yolo_custom``
 
 Every model is evaluated on the exact ``640x640`` letterboxed canvas using ``process_batch`` and
 ``summarize_stats`` from ``src/models/detection/YOLO/metrics.py`` so ``mAP@0.5``, ``mAP@50:95``,
@@ -19,6 +22,7 @@ Every model is evaluated on the exact ``640x640`` letterboxed canvas using ``pro
 from __future__ import annotations
 
 import argparse
+import copy
 import json
 import math
 import random
@@ -48,7 +52,21 @@ from trainer.data import YoloDetDataset, collate_fn, load_dataset_meta  # noqa: 
 from trainer.evaluator import summarize_stats  # noqa: E402
 
 TV_MODELS = ("fasterrcnn_r50_fpn", "ssd300_vgg16", "ssdlite320_mobilenet_v3")
-ULTRALYTICS_MODELS = ("rtdetr_l", "rtdetr_x", "rtdetr_custom")
+ULTRALYTICS_RTDETR_MODELS = ("rtdetr_l", "rtdetr_x", "rtdetr_custom")
+ULTRALYTICS_YOLO_SPECS: dict[str, tuple[str, ...]] = {
+    "yolo11s_true": ("yolo11s.yaml",),
+    "yolo11n_true": ("yolo11n.yaml",),
+    "yolov10n_true": ("yolov10n.yaml",),
+    "yolov10s_true": ("yolov10s.yaml",),
+    "yolov8n_true": ("yolov8n.yaml",),
+    "yolov8s_true": ("yolov8s.yaml",),
+    "yolov5n_true": ("yolov5n.yaml",),
+    "yolov5s_true": ("yolov5s.yaml",),
+    "yolo11n_p2": ("yolo11n-p2.yaml", "yolo11-p2.yaml"),
+    "yolov8n_p2": ("yolov8n-p2.yaml", "yolov8-p2.yaml"),
+}
+ULTRALYTICS_YOLO_MODELS = tuple(ULTRALYTICS_YOLO_SPECS.keys()) + ("yolo_custom",)
+ULTRALYTICS_MODELS = ULTRALYTICS_RTDETR_MODELS + ULTRALYTICS_YOLO_MODELS
 ALL_MODELS = TV_MODELS + ULTRALYTICS_MODELS
 
 
@@ -492,6 +510,310 @@ def run_torchvision_baseline(args: argparse.Namespace, data_dir: Path, run_dir: 
     }
 
 
+def _resolve_ultralytics_yolo_spec(args: argparse.Namespace) -> str:
+    if args.ultralytics_spec:
+        return str(args.ultralytics_spec)
+    candidates = ULTRALYTICS_YOLO_SPECS.get(args.model)
+    if not candidates:
+        raise ValueError(f"{args.model} requires --ultralytics-spec")
+    if args.init_mode == "coco":
+        stem = candidates[0].replace(".yaml", ".pt")
+        return stem
+    # Prefer the first yaml resolvable by installed ultralytics
+    try:
+        from ultralytics import YOLO
+
+        for cand in candidates:
+            try:
+                _ = YOLO(cand)
+                return cand
+            except Exception:
+                continue
+    except ImportError:
+        pass
+    return candidates[0]
+
+
+def _bench_pt_module(
+    pt_mod: torch.nn.Module,
+    img_size: int,
+    device: torch.device,
+    *,
+    warmup: int,
+    runs: int,
+    do_fuse: bool = False,
+) -> dict[str, Any]:
+    mod = copy.deepcopy(pt_mod).to(device).eval()
+    fused_ok = False
+    if do_fuse and hasattr(mod, "fuse"):
+        try:
+            mod.fuse()
+            fused_ok = True
+        except Exception:
+            fused_ok = False
+    params_total = sum(p.numel() for p in mod.parameters())
+    x_bench = torch.rand(1, 3, img_size, img_size, device=device)
+    gflops: float | None = None
+    try:
+        from torch.utils.flop_counter import FlopCounterMode
+
+        with torch.no_grad(), FlopCounterMode(display=False) as fc:
+            _ = mod(x_bench)
+        gflops = round(fc.get_total_flops() / 1e9, 3)
+    except Exception:
+        gflops = None
+
+    times_ms: list[float] = []
+    with torch.no_grad():
+        for _ in range(warmup):
+            _ = mod(x_bench)
+            if device.type == "cuda":
+                torch.cuda.synchronize()
+        for _ in range(runs):
+            if device.type == "cuda":
+                torch.cuda.synchronize()
+            t0 = time.perf_counter()
+            _ = mod(x_bench)
+            if device.type == "cuda":
+                torch.cuda.synchronize()
+            times_ms.append((time.perf_counter() - t0) * 1000.0)
+    mean_ms = statistics.mean(times_ms)
+    return {
+        "params_total": int(params_total),
+        "params_m": round(params_total / 1e6, 3),
+        "gflops": gflops,
+        "fused": fused_ok,
+        "latency_mean_ms": round(mean_ms, 3),
+        "latency_median_ms": round(statistics.median(times_ms), 3),
+        "fps": round(1000.0 / max(mean_ms, 1e-6), 1),
+    }
+
+
+def _try_export_ultralytics_trt(
+    eval_model: Any,
+    img_size: int,
+    device: torch.device,
+    *,
+    warmup: int = 20,
+    runs: int = 100,
+) -> dict[str, Any]:
+    """Best-effort ONNX + TensorRT FP16 export & latency check (never aborts a completed train run)."""
+    out: dict[str, Any] = {}
+    if device.type != "cuda":
+        return {"skipped": "non-cuda device"}
+    try:
+        onnx_p = Path(
+            str(eval_model.export(format="onnx", imgsz=img_size, opset=17, simplify=True, dynamic=False, half=False))
+        )
+        if onnx_p.is_file():
+            out["onnx_path"] = str(onnx_p)
+            out["onnx_mb"] = round(onnx_p.stat().st_size / 1e6, 2)
+    except Exception as exc:
+        out["onnx_error"] = f"{type(exc).__name__}: {exc}"
+
+    try:
+        from ultralytics import YOLO
+
+        eng_p = Path(
+            str(eval_model.export(format="engine", imgsz=img_size, half=True, device=0, simplify=True, opset=17))
+        )
+        if eng_p.is_file():
+            out["trt_fp16_path"] = str(eng_p)
+            out["trt_fp16_mb"] = round(eng_p.stat().st_size / 1e6, 2)
+            # Measure TRT inference via Ultralytics AutoBackend forward pass (pure forward, excl. NMS)
+            eng_model = YOLO(str(eng_p))
+            eng_model.predict(
+                source=np.zeros((img_size, img_size, 3), dtype=np.uint8),
+                imgsz=img_size,
+                device=0,
+                half=True,
+                verbose=False,
+            )
+            backend = eng_model.predictor.model
+            x_fp16 = torch.rand(1, 3, img_size, img_size, device=device, dtype=torch.half)
+            with torch.no_grad():
+                for _ in range(warmup):
+                    _ = backend(x_fp16)
+                    torch.cuda.synchronize()
+                ts: list[float] = []
+                for _ in range(runs):
+                    torch.cuda.synchronize()
+                    t0 = time.perf_counter()
+                    _ = backend(x_fp16)
+                    torch.cuda.synchronize()
+                    ts.append((time.perf_counter() - t0) * 1000.0)
+            mean_ms = statistics.mean(ts)
+            out["trt_fp16_mean_ms"] = round(mean_ms, 4)
+            out["trt_fp16_median_ms"] = round(statistics.median(ts), 4)
+            out["trt_fp16_fps"] = round(1000.0 / max(mean_ms, 1e-6), 1)
+    except Exception as exc:
+        out["trt_fp16_error"] = f"{type(exc).__name__}: {exc}"
+    return out
+
+
+def _write_ultralytics_data_yaml(run_dir: Path, data_dir: Path, nc: int, names: list[str]) -> Path:
+    data_yaml_p = run_dir / "ultralytics_data.yaml"
+    data_yaml_p.write_text(
+        "\n".join(
+            [
+                f"path: {data_dir.resolve()}",
+                "train: images/train",
+                "val: images/val",
+                "test: images/test",
+                f"nc: {nc}",
+                f"names: {names}",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    return data_yaml_p
+
+
+def run_ultralytics_yolo(args: argparse.Namespace, data_dir: Path, run_dir: Path) -> dict[str, Any]:
+    """Train and evaluate official Ultralytics YOLO under the exact Det_Fly project2_2612 protocol."""
+    try:
+        from ultralytics import YOLO
+    except ImportError as exc:
+        raise ImportError(
+            "未安装 ultralytics，无法运行真官方 YOLO 基线。请先运行 `pip install ultralytics>=8.3.0`。"
+        ) from exc
+
+    device = resolve_device(args.device)
+    nc, names = load_dataset_meta(data_dir)
+    img_size = int(args.img_size)
+    epochs = int(args.epochs)
+    batch_size = int(args.batch_size)
+    spec = _resolve_ultralytics_yolo_spec(args)
+    data_yaml_p = _write_ultralytics_data_yaml(run_dir, data_dir, nc, names)
+
+    model = YOLO(spec)
+    init_params = sum(p.numel() for p in model.model.parameters())
+    print(
+        f"=== [Ultralytics YOLO] model={args.model} spec={spec} init_params={init_params:,} "
+        f"({init_params/1e6:.3f}M) cls={args.cls_gain if args.cls_gain is not None else 'default'} "
+        f"ep={epochs} amp={bool(args.amp)} fast={bool(args.fast)} ===",
+        flush=True,
+    )
+
+    train_kwargs: dict[str, Any] = {
+        "data": str(data_yaml_p),
+        "epochs": epochs,
+        "imgsz": img_size,
+        "batch": batch_size,
+        "seed": args.seed,
+        "workers": args.num_workers,
+        "device": 0 if device.type == "cuda" else "cpu",
+        "optimizer": "SGD",
+        "lr0": float(args.lr if args.lr is not None else 0.01),
+        "lrf": 0.01,
+        "momentum": 0.937,
+        "weight_decay": 0.0005,
+        "warmup_epochs": float(args.warmup_epochs),
+        "mosaic": 0.0 if args.no_augment else float(args.mosaic_prob if args.mosaic_prob > 0 else 1.0),
+        "close_mosaic": int(args.close_mosaic),
+        "fliplr": 0.0 if args.no_augment else 0.5,
+        "hsv_h": 0.0,
+        "hsv_s": 0.0,
+        "hsv_v": 0.0,
+        "project": str(run_dir),
+        "name": "ultralytics_train",
+        "exist_ok": True,
+        "fraction": 0.2 if args.fast else 1.0,
+        "amp": bool(args.amp),
+        "verbose": True,
+    }
+    if args.cls_gain is not None:
+        train_kwargs["cls"] = float(args.cls_gain)
+    if args.box_gain is not None:
+        train_kwargs["box"] = float(args.box_gain)
+    if args.dfl_gain is not None:
+        train_kwargs["dfl"] = float(args.dfl_gain)
+
+    model.train(**train_kwargs)
+
+    best_pt = run_dir / "ultralytics_train" / "weights" / "best.pt"
+    if not best_pt.is_file():
+        best_pt = run_dir / "ultralytics_train" / "weights" / "last.pt"
+    eval_model = YOLO(str(best_pt))
+
+    def collect_split(split_name: str) -> list[tuple[torch.Tensor, torch.Tensor, torch.Tensor]]:
+        ds = YoloDetDataset(data_dir / "images" / split_name, data_dir / "labels" / split_name, img_size, train=False)
+        recs: list[tuple[torch.Tensor, torch.Tensor, torch.Tensor]] = []
+        for idx in range(len(ds)):
+            im_u8, lbl = ds[idx]
+            im_bgr = im_u8.permute(1, 2, 0).numpy()[:, :, ::-1].copy()
+            res = eval_model.predict(
+                source=im_bgr,
+                imgsz=img_size,
+                conf=0.001,
+                iou=0.6,
+                max_det=300,
+                half=False,
+                device=0 if device.type == "cuda" else "cpu",
+                verbose=False,
+            )[0]
+            if res.boxes is not None and len(res.boxes) > 0:
+                det = torch.cat(
+                    [
+                        res.boxes.xyxy.detach().cpu(),
+                        res.boxes.conf.detach().cpu().unsqueeze(1),
+                        res.boxes.cls.detach().cpu().unsqueeze(1),
+                    ],
+                    dim=1,
+                )
+            else:
+                det = torch.zeros((0, 6), dtype=torch.float32)
+            gt_b = xywh2xyxy(lbl[:, 1:5]) * float(img_size) if lbl.numel() > 0 else torch.zeros((0, 4))
+            gt_c = lbl[:, 0] if lbl.numel() > 0 else torch.zeros((0,))
+            recs.append((det, gt_b, gt_c))
+        return recs
+
+    val_res = evaluate_det_predictions(collect_split("val"), names)
+    test_res = evaluate_det_predictions(collect_split("test"), names)
+    cost = _bench_pt_module(
+        eval_model.model,
+        img_size,
+        device,
+        warmup=args.latency_warmup,
+        runs=args.latency_runs,
+        do_fuse=True,
+    )
+    export_info = (
+        _try_export_ultralytics_trt(eval_model, img_size, device, warmup=args.latency_warmup, runs=args.latency_runs)
+        if args.export_trt
+        else {}
+    )
+
+    print(
+        f"[FINAL {args.model}] test mAP50={test_res['map50']*100:.2f}% mAP50-95={test_res['map']*100:.2f}% "
+        f"P={test_res['precision']*100:.2f}% R={test_res['recall']*100:.2f}% <16px={test_res['tiny_recall']*100:.2f}% "
+        f"TP/FP/FN={test_res['tp_at_conf']}/{test_res['fp_at_conf']}/{test_res['fn_at_conf']} | "
+        f"params={cost['params_m']}M FLOPs={cost['gflops']}G torch_fused={cost['latency_mean_ms']}ms ({cost['fps']} FPS) "
+        f"| export={export_info}",
+        flush=True,
+    )
+    return {
+        "framework": "ultralytics_yolo",
+        "model": args.model,
+        "tag": args.tag or "",
+        "spec": spec,
+        "init_mode": args.init_mode,
+        "cls_gain": args.cls_gain,
+        "run_name": run_dir.name,
+        "data_dir": str(data_dir),
+        "img_size": img_size,
+        "epochs": epochs,
+        "amp": bool(args.amp),
+        "fast": bool(args.fast),
+        "best_pt": str(best_pt),
+        "cost": cost,
+        "export": export_info,
+        "eval": {"val": val_res, "test": test_res},
+        "status": "completed",
+    }
+
+
 def run_ultralytics_rtdetr(args: argparse.Namespace, data_dir: Path, run_dir: Path) -> dict[str, Any]:
     """Train and evaluate official Ultralytics RT-DETR under exact Det_Fly 640x640 protocol."""
     try:
@@ -516,21 +838,7 @@ def run_ultralytics_rtdetr(args: argparse.Namespace, data_dir: Path, run_dir: Pa
     else:
         raise ValueError("rtdetr_custom requires --ultralytics-spec")
 
-    data_yaml_p = run_dir / "ultralytics_data.yaml"
-    data_yaml_p.write_text(
-        "\n".join(
-            [
-                f"path: {data_dir.resolve()}",
-                "train: images/train",
-                "val: images/val",
-                "test: images/test",
-                f"nc: {nc}",
-                f"names: {names}",
-            ]
-        )
-        + "\n",
-        encoding="utf-8",
-    )
+    data_yaml_p = _write_ultralytics_data_yaml(run_dir, data_dir, nc, names)
 
     model = RTDETR(spec)
     train_kwargs: dict[str, Any] = {
@@ -657,6 +965,13 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--num-workers", type=int, default=8)
     p.add_argument("--seed", type=int, default=42)
     p.add_argument("--mosaic-prob", type=float, default=0.0)
+    p.add_argument("--close-mosaic", type=int, default=10)
+    p.add_argument("--warmup-epochs", type=float, default=3.0)
+    p.add_argument("--cls-gain", type=float, default=None, help="Override Ultralytics cls loss weight (e.g. 0.025)")
+    p.add_argument("--box-gain", type=float, default=None, help="Override Ultralytics box loss weight")
+    p.add_argument("--dfl-gain", type=float, default=None, help="Override Ultralytics dfl loss weight")
+    p.add_argument("--tag", default="", help="Optional suffix for run directory naming (e.g. cls0025)")
+    p.add_argument("--export-trt", action="store_true", help="Best-effort ONNX + TRT FP16 export & latency check")
     p.add_argument("--no-augment", action="store_true")
     p.add_argument("--fast", action="store_true")
     p.add_argument("--amp", action="store_true")
@@ -677,14 +992,17 @@ def main(argv: list[str] | None = None) -> int:
         out_root = (ROOT / out_root).resolve()
 
     today = datetime.now().strftime("%Y-%m-%d")
-    model_dir = out_root / args.model
-    base_name = f"{today}_001_{args.model}_{args.init_mode}_seed{args.seed}{'_fast' if args.fast else ''}_V1"
+    model_dir = out_root / (f"{args.model}_{args.tag}" if args.tag else args.model)
+    tag_part = f"_{args.tag}" if args.tag else ""
+    base_name = f"{today}_001_{args.model}_{args.init_mode}{tag_part}_seed{args.seed}{'_fast' if args.fast else ''}_V1"
     run_name = unique_run_name(model_dir, base_name)
     run_dir = model_dir / run_name
     run_dir.mkdir(parents=True, exist_ok=True)
 
     if args.model in TV_MODELS:
         summary = run_torchvision_baseline(args, data_dir, run_dir)
+    elif args.model in ULTRALYTICS_YOLO_MODELS:
+        summary = run_ultralytics_yolo(args, data_dir, run_dir)
     else:
         summary = run_ultralytics_rtdetr(args, data_dir, run_dir)
 

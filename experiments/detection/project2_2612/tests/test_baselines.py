@@ -18,12 +18,27 @@ for _p in (str(PROJECT_DIR), str(ROOT)):
         sys.path.insert(0, _p)
 
 from baselines.run_external_baselines import (  # noqa: E402
+    ULTRALYTICS_YOLO_SPECS,
     build_torchvision_detector,
     evaluate_det_predictions,
     main as ext_main,
+    parse_args as ext_parse_args,
 )
 from trainer import build_config, build_model  # noqa: E402
 from trainer.criterion import build_criterion  # noqa: E402
+
+
+def test_ultralytics_yolo_cli_options() -> None:
+    for key in ("yolo11s_true", "yolo11n_true", "yolov10n_true", "yolov8n_true", "yolo11n_p2"):
+        assert key in ULTRALYTICS_YOLO_SPECS
+    args = ext_parse_args(
+        ["-m", "yolo11n_true", "--cls-gain", "0.025", "--tag", "cls0025", "--export-trt", "--epochs", "100"]
+    )
+    assert args.model == "yolo11n_true"
+    assert args.cls_gain == pytest.approx(0.025)
+    assert args.tag == "cls0025"
+    assert args.export_trt is True
+    assert args.amp is False
 
 
 @pytest.mark.parametrize(

@@ -2,7 +2,8 @@
 
 > 建立日期：2026-12-22  
 > 配套文档：[todo.md](./todo.md)  
-> 目的：汇总所有需要**在服务器补跑 / 导出 / 消融**的实验，明确哪些需要重训、哪些不需要，并提供可直接复制执行的服务器脚本。
+> 目的：汇总所有需要**在服务器补跑 / 导出 / 消融**的实验，明确哪些需要重训、哪些不需要，并提供可直接复制执行的服务器脚本。  
+> **一键通宵入口**：[`run_p0_tonight.sh`](../run_p0_tonight.sh)（已更新 [`baselines/run_external_baselines.py`](../baselines/run_external_baselines.py) 支持真官方 `ultralytics` YOLO + `TRT FP16` 导出 + 断点跳过 + 单项失败不中断 + 晨起汇总表）。
 
 ---
 
