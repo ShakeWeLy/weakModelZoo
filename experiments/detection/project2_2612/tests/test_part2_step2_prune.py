@@ -133,6 +133,16 @@ def test_box_mode_toml_configs_load_cleanly(variant_suffix: str) -> None:
     assert out.shape[0] == 1 and out.shape[2] == 6
 
 
+def test_ultra_tiny_scratch_toml_matches_pruned_params_and_bias_init() -> None:
+    cfg = build_config("yolo11s_official_p2_lite5_clsgain_nwd_cv3w128_ultra_tiny_scratch_seed42")
+    assert cfg["experiments"].get("runs_dir") == "prunes"
+    m = build_model(cfg, nc=1).eval()
+    assert count_parameters(m)["total"] == 776_945
+    assert torch.allclose(m.detect.cv2[0][2].bias, torch.ones_like(m.detect.cv2[0][2].bias))
+    out, _ = m(torch.zeros(1, 3, 640, 640))
+    assert tuple(out.shape) == (1, 25600, 6)
+
+
 def test_prunes_dir_and_export_mirroring(tmp_path: Path) -> None:
     assert resolve_prune_runs_dir({"experiments": {"runs_dir": "runs"}}) == "prunes"
     rel_exp = resolve_prune_runs_dir(

@@ -117,11 +117,11 @@ def _clone_conv(
         device=conv.weight.device,
         dtype=conv.weight.dtype,
     )
-    if weight_data is not None:
-        with torch.no_grad():
+    with torch.no_grad():
+        if weight_data is not None:
             new_conv.weight.copy_(weight_data)
-            if new_conv.bias is not None and bias_data is not None:
-                new_conv.bias.copy_(bias_data)
+        if new_conv.bias is not None and bias_data is not None:
+            new_conv.bias.copy_(bias_data)
     return new_conv
 
 
@@ -892,6 +892,10 @@ def apply_prune_spec(model: nn.Module, spec: Mapping[str, Any]) -> nn.Module:
         _resize_in(branch[1], m0)
         _resize_out(branch[1], m1)
         branch[2] = _clone_conv(
-            branch[2], in_channels=m1, out_channels=branch[2].out_channels, groups=1
+            branch[2],
+            in_channels=m1,
+            out_channels=branch[2].out_channels,
+            groups=1,
+            bias_data=branch[2].bias.detach().clone() if branch[2].bias is not None else None,
         )
     return model
