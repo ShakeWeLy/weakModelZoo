@@ -16,6 +16,9 @@
 #   # 推荐：全量 50ep 跑通 3 组对照并自动导出 TRT FP16
 #   EXPORT_AFTER=1 nohup bash experiments/detection/project2_2612/run_part2_step3_distill.sh > /dev/null 2>&1 &
 #
+#   # 单独补跑某一项（例如仅补跑 nano_p45_kd 并自动导出 TRT FP16）
+#   RUN_NANO_FT=0 RUN_NANO_KD=1 RUN_ULTRA_KD=0 EXPORT_AFTER=1 nohup bash experiments/detection/project2_2612/run_part2_step3_distill.sh > /dev/null 2>&1 &
+#
 #   # 先 --fast 30ep 快速试跑验证链路
 #   FAST=1 EPOCHS=30 nohup bash experiments/detection/project2_2612/run_part2_step3_distill.sh > /dev/null 2>&1 &
 
@@ -66,6 +69,8 @@ FAST="${FAST:-0}"
 EPOCHS="${EPOCHS:-50}"
 LR="${LR:-0.002}"
 RUN_NANO_PAIR="${RUN_NANO_PAIR:-1}"
+RUN_NANO_FT="${RUN_NANO_FT:-$RUN_NANO_PAIR}"
+RUN_NANO_KD="${RUN_NANO_KD:-$RUN_NANO_PAIR}"
 RUN_ULTRA_KD="${RUN_ULTRA_KD:-1}"
 EXPORT_AFTER="${EXPORT_AFTER:-0}"
 EXPORT_ENGINES="${EXPORT_ENGINES:-fp16}"
@@ -105,6 +110,7 @@ echo "DISTILLS_ROOT     : $DISTILLS_ROOT"
 echo "TEACHER_RUN       : $TEACHER_RUN"
 echo "ULTRA_STUDENT_RUN : $ULTRA_STUDENT_RUN"
 echo "CV3W128_BASE      : $CV3W128_BASE"
+echo "RUN JOBS          : nano_ft=$RUN_NANO_FT nano_kd=$RUN_NANO_KD ultra_kd=$RUN_ULTRA_KD"
 echo "EPOCHS / LR / FAST: $EPOCHS / $LR / $FAST"
 echo "KD WEIGHTS        : mode=$FEAT_MODE feat=$FEAT_GAIN dfl=$DFL_GAIN cls=$CLS_GAIN"
 echo "EXPORT_AFTER      : $EXPORT_AFTER ($EXPORT_ENGINES)"
@@ -190,18 +196,21 @@ COMMON_KD_ARGS=(
 [[ "$FAST" == "1" ]] && COMMON_KD_ARGS+=(--fast)
 
 # 1. nano_p45 极限对照：同起点纯微调 (ft) vs 三维蒸馏 (kd)
-if [[ "$RUN_NANO_PAIR" == "1" ]]; then
+if [[ "$RUN_NANO_FT" == "1" || "$RUN_NANO_KD" == "1" ]]; then
   if [[ ! -d "$CV3W128_BASE" ]]; then
     echo "[ERROR] cv3w128 基座 run 不存在: $CV3W128_BASE" >&2
     exit 2
   fi
-  run_distill_job "YOLO11_official_p2_lite5_clsgain_nwd_cv3w128_prune_nano_p45_ft" \
-    --student-base-run "$CV3W128_BASE" --preset nano_p45 --criterion taylor1 --no-kd --tag ft \
-    "${COMMON_KD_ARGS[@]}"
-
-  run_distill_job "YOLO11_official_p2_lite5_clsgain_nwd_cv3w128_prune_nano_p45_kd" \
-    --student-base-run "$CV3W128_BASE" --preset nano_p45 --criterion taylor1 --tag kd \
-    "${COMMON_KD_ARGS[@]}"
+  if [[ "$RUN_NANO_FT" == "1" ]]; then
+    run_distill_job "YOLO11_official_p2_lite5_clsgain_nwd_cv3w128_prune_nano_p45_ft" \
+      --student-base-run "$CV3W128_BASE" --preset nano_p45 --criterion taylor1 --no-kd --tag ft \
+      "${COMMON_KD_ARGS[@]}"
+  fi
+  if [[ "$RUN_NANO_KD" == "1" ]]; then
+    run_distill_job "YOLO11_official_p2_lite5_clsgain_nwd_cv3w128_prune_nano_p45_kd" \
+      --student-base-run "$CV3W128_BASE" --preset nano_p45 --criterion taylor1 --tag kd \
+      "${COMMON_KD_ARGS[@]}"
+  fi
 fi
 
 # 2. ultra_tiny 精炼：从剪枝初态 pruned_init 出发做三维蒸馏 (目标：压 FP + 提 mAP50:95)
@@ -282,6 +291,7 @@ for tag_root, sum_p in sources:
         "recall_pct": f"{t.get('recall', 0) * 100:.2f}" if t else "-",
         "tiny_recall": tiny,
         "tp": tp,
+        "fp": fp,
         "fn": fn,
     })
 
@@ -295,14 +305,14 @@ if rows:
     md_lines = [
         "# Part II Step 3 知识蒸馏与 nano_p45 极限压缩实验汇总",
         "",
-        "| 目录 | 模型组 | Params(M) | FLOPs(G) | Torch(ms) | mAP@0.5 | mAP@50:95 | P / R | `<16px` | TP / FN |",
-        "|---|---|---:|---:|---:|---:|---:|---|---|---|",
+        "| 目录 | 模型组 | Run | Params(M) | FLOPs(G) | mAP@0.5 | mAP@50:95 | P / R | `<16px` | TP / FP / FN |",
+        "|---|---|---|---:|---:|---:|---:|---|---|---|",
     ]
     for r in rows:
         md_lines.append(
-            f"| `{r['root']}` | `{r['model_group']}` | {r['params_m']} | {r['gflops']} | {r['torch_ms']} | "
+            f"| `{r['root']}` | `{r['model_group']}` | `{r['run_name']}` | {r['params_m']} | {r['gflops']} | "
             f"{r['map50_pct']}% | {r['map50_95_pct']}% | {r['precision_pct']}% / {r['recall_pct']}% | "
-            f"{r['tiny_recall']} | {r['tp']} / {r['fn']} |"
+            f"{r['tiny_recall']} | {r['tp']} / {r['fp']} / {r['fn']} |"
         )
     md_out = distills_root / "part2_step3_summary.md"
     md_out.write_text("\n".join(md_lines) + "\n", encoding="utf-8")
