@@ -593,9 +593,16 @@ def _assign_groups(
     ratios: tuple[float, float, float],
     seed: int,
     restarts: int = 400,
+    min_scenes: tuple[int, int, int] = (1, 1, 1),
 ) -> dict[str, int]:
     """Assign atomic scene folders to train/val/test (0/1/2) balancing count & scale ratios."""
+    import itertools
+
     n_groups = len(groups)
+    if sum(min_scenes) > n_groups:
+        raise ValueError(
+            f"总场景文件夹数 ({n_groups}) 小于最小约束之和 {min_scenes}={sum(min_scenes)}"
+        )
     if n_groups < 3:
         raise ValueError(f"至少需要 3 个非空场景文件夹才能切分 train/val/test，当前只有 {n_groups} 个")
 
@@ -605,7 +612,7 @@ def _assign_groups(
     target_tiny = [total_tiny * r for r in ratios]
     tiny_rate_global = total_tiny / max(1, sum(g["num_boxes"] for g in groups))
 
-    def score(assign: list[int]) -> float:
+    def score(assign: list[int] | tuple[int, ...]) -> float:
         s_imgs = [0, 0, 0]
         s_tiny = [0, 0, 0]
         s_boxes = [0, 0, 0]
@@ -616,12 +623,25 @@ def _assign_groups(
             s_tiny[sp] += g["tiny_lt16"]
             s_boxes[sp] += g["num_boxes"]
             s_cnt[sp] += 1
-        if min(s_cnt) == 0:
-            return 1e9
+        deficit_cnt = sum(max(0, min_scenes[k] - s_cnt[k]) for k in range(3))
+        if deficit_cnt > 0:
+            return 1e8 * deficit_cnt
         err_img = sum(((s_imgs[k] - target_imgs[k]) / max(1.0, target_imgs[k])) ** 2 for k in range(3))
         err_tiny = sum(((s_tiny[k] - target_tiny[k]) / max(1.0, target_tiny[k])) ** 2 for k in range(3))
         err_rate = sum((((s_tiny[k] / max(1, s_boxes[k])) - tiny_rate_global) ** 2) for k in range(3))
-        return err_img * 3.0 + err_tiny * 1.5 + err_rate * 2.0
+        return err_img * 3.0 + err_tiny * 1.5 + err_rate * 2.5
+
+    # Exact global optimization when number of atomic scenes is small (<= 11 -> <= 177,147 states)
+    if n_groups <= 11:
+        best_assign_t: tuple[int, ...] | None = None
+        best_cost = float("inf")
+        for cand in itertools.product((0, 1, 2), repeat=n_groups):
+            c = score(cand)
+            if c < best_cost:
+                best_cost = c
+                best_assign_t = cand
+        assert best_assign_t is not None and best_cost < 1e8
+        return {groups[i]["scene"]: best_assign_t[i] for i in range(n_groups)}
 
     rng = random.Random(seed)
     best_assign: list[int] | None = None
@@ -630,13 +650,17 @@ def _assign_groups(
     for trial in range(restarts):
         order = sorted(range(n_groups), key=lambda i: (-groups[i]["total"], rng.random()))
         assign = [-1] * n_groups
-        # Guarantee each split gets at least 1 group from top/available pool
         cur_imgs = [0, 0, 0]
+        cur_cnt = [0, 0, 0]
         for k_rank, gi in enumerate(order):
-            if k_rank < 3 and trial == 0:
-                sp = k_rank
-            elif trial > 0 and k_rank < 3:
-                sp = (k_rank + trial) % 3
+            need_sp = [k for k in range(3) if cur_cnt[k] < min_scenes[k]]
+            if need_sp and (n_groups - k_rank) <= sum(min_scenes[k] - cur_cnt[k] for k in need_sp):
+                sp = rng.choice(need_sp)
+            elif k_rank < sum(min_scenes):
+                sp = rng.choice(need_sp) if need_sp else max(
+                    range(3),
+                    key=lambda k: ((target_imgs[k] - cur_imgs[k]) / max(1.0, target_imgs[k])) + rng.uniform(-0.08, 0.08),
+                )
             else:
                 deficits = [
                     ((target_imgs[k] - cur_imgs[k]) / max(1.0, target_imgs[k])) + rng.uniform(-0.08, 0.08)
@@ -645,6 +669,7 @@ def _assign_groups(
                 sp = max(range(3), key=lambda k: deficits[k])
             assign[gi] = sp
             cur_imgs[sp] += groups[gi]["total"]
+            cur_cnt[sp] += 1
 
         # Quick greedy 1-move local polish
         cur_cost = score(assign)
@@ -733,7 +758,17 @@ def cmd_split(args: argparse.Namespace) -> Path:
         (dest_dir / "images" / split).mkdir(parents=True, exist_ok=True)
         (dest_dir / "labels" / split).mkdir(parents=True, exist_ok=True)
 
-    assignment = _assign_groups(groups, ratios=ratios, seed=args.seed)
+    if args.min_scenes:
+        ms_raw = [int(x.strip()) for x in args.min_scenes.split(",")]
+        if len(ms_raw) != 3 or any(x < 1 for x in ms_raw):
+            raise ValueError(f"--min-scenes 必须为三个正整数（train,val,test），收到: {args.min_scenes}")
+        min_scenes = (ms_raw[0], ms_raw[1], ms_raw[2])
+    elif len(groups) >= 8:
+        min_scenes = (max(3, len(groups) // 2), 2, 3)
+    else:
+        min_scenes = (1, 1, 1)
+
+    assignment = _assign_groups(groups, ratios=ratios, seed=args.seed, min_scenes=min_scenes)
     split_stats = {
         sp: {"images": 0, "scenes": [], "boxes": 0, "tiny_lt16": 0, "small_16_32": 0, "other_ge32": 0}
         for sp in SPLITS_ORDER
@@ -822,6 +857,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_spl.add_argument("--review-dir", type=Path, required=True, help="阶段 1 生成并经人工审核的目录")
     p_spl.add_argument("--dest-dir", type=Path, required=True, help="输出的干净 YOLO 数据集目录")
     p_spl.add_argument("--ratios", default="0.70,0.15,0.15", help="train,val,test 目标比例（默认 0.70,0.15,0.15）")
+    p_spl.add_argument(
+        "--min-scenes",
+        default="",
+        help="train,val,test 每个集合至少包含的场景数（默认场景数>=8时自动设为 N//2,2,3，避免出现单场景 test）",
+    )
     p_spl.add_argument("--seed", type=int, default=42)
     p_spl.add_argument("--link-mode", choices=("symlink", "hardlink", "copy"), default="symlink")
     p_spl.add_argument("--overwrite", action="store_true")

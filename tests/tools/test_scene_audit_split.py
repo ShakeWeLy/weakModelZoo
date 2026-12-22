@@ -144,3 +144,30 @@ def test_split_rejects_duplicate_image_across_folders(tmp_path: Path) -> None:
 
     with pytest.raises(ValueError, match="同时出现在两个场景文件夹中"):
         cli_main(["split", "--review-dir", str(review), "--dest-dir", str(dest), "--link-mode", "copy"])
+
+
+def test_assign_groups_enforces_multi_scene_eval_constraints() -> None:
+    from tools.dataset_scene_split.scene_audit_split import _assign_groups
+
+    groups = [
+        {"scene": f"scene_{i:03d}", "total": tot, "tiny_lt16": tiny, "num_boxes": tot}
+        for i, (tot, tiny) in enumerate(
+            [
+                (1701, 734),
+                (1586, 1055),
+                (1182, 719),
+                (1126, 315),
+                (1020, 674),
+                (887, 357),
+                (806, 437),
+                (599, 370),
+                (380, 1),
+                (379, 83),
+                (335, 158),
+            ]
+        )
+    ]
+    assign = _assign_groups(groups, ratios=(0.70, 0.15, 0.15), seed=42, min_scenes=(5, 2, 3))
+    counts = [sum(1 for sp in assign.values() if sp == k) for k in range(3)]
+    assert counts[0] >= 5 and counts[1] >= 2 and counts[2] >= 3
+
