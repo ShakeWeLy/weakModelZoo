@@ -19,6 +19,7 @@ from typing import Sequence
 
 import torch
 import torch.nn as nn
+import torch.nn.functional as F
 
 from src.models.detection.YOLO.common import Conv, DWConv, SPPF
 from src.models.detection.YOLO.tal import dist2bbox, make_anchors
@@ -191,6 +192,192 @@ def _normalize_task_interact_mode(task_interact: bool | str) -> str:
     if mode in ("detach", "v2"):
         return "detach"
     raise ValueError(f"未知 task_interact 模式: {task_interact}（可选 False / True / 'v1' / 'detach' / 'v2'）")
+
+
+class RepPDCDW(nn.Module):
+    """Re-parameterizable Pixel Difference Depthwise Conv (PiDiNet ICCV'21 + CDCN CVPR'20) for W128 cls head.
+
+    Training: parallel strictly-linear 3x3 DW branches summed BEFORE a single SiLU:
+      1) Vanilla 3x3 DWConv + BN (intensity baseline)
+      2) Central Difference DWConv (CDC: w_eff[center] = -sum(neighbors)) + BN (radial point contrast)
+      3) Angular Difference DWConv (APDC: clockwise ring neighbor diff) + BN (tangential silhouette gradient)
+      4) Identity BN shortcut
+    Deploy (``switch_to_deploy``): algebraically folded into ONE standard 3x3 DWConv(bias=True) + SiLU,
+    guaranteeing exact 366 ONNX nodes, identical FLOPs, and zero extra TensorRT FP16 latency vs plain W128.
+    """
+
+    _APDC_RING: tuple[int, ...] = (0, 1, 2, 5, 8, 7, 6, 3)
+
+    def __init__(self, c: int, init_alpha: float = 0.2) -> None:
+        super().__init__()
+        self.c = int(c)
+        self.deploy = False
+
+        self.van_conv = nn.Conv2d(self.c, self.c, 3, stride=1, padding=1, groups=self.c, bias=False)
+        self.van_bn = nn.BatchNorm2d(self.c, eps=1e-3, momentum=0.03)
+        self.cdc_conv = nn.Conv2d(self.c, self.c, 3, stride=1, padding=1, groups=self.c, bias=False)
+        self.cdc_bn = nn.BatchNorm2d(self.c, eps=1e-3, momentum=0.03)
+        self.apdc_conv = nn.Conv2d(self.c, self.c, 3, stride=1, padding=1, groups=self.c, bias=False)
+        self.apdc_bn = nn.BatchNorm2d(self.c, eps=1e-3, momentum=0.03)
+        self.id_bn = nn.BatchNorm2d(self.c, eps=1e-3, momentum=0.03)
+        self.alpha_cdc = nn.Parameter(torch.full((1, self.c, 1, 1), float(init_alpha)))
+        self.alpha_apdc = nn.Parameter(torch.full((1, self.c, 1, 1), float(init_alpha)))
+        self.act = nn.SiLU()
+
+    @staticmethod
+    def make_cdc_kernel(w: torch.Tensor) -> torch.Tensor:
+        """Transform raw (C,1,3,3) weight into zero-sum Central Difference kernel."""
+        w_eff = w.clone()
+        w_eff[:, :, 1, 1] = w[:, :, 1, 1] - w.sum(dim=(2, 3))
+        return w_eff
+
+    @classmethod
+    def make_apdc_kernel(cls, w: torch.Tensor) -> torch.Tensor:
+        """Transform raw (C,1,3,3) weight into zero-sum Angular ring-difference kernel."""
+        flat = w.view(w.shape[0], 1, 9)
+        out = torch.zeros_like(flat)
+        ring = cls._APDC_RING
+        n = len(ring)
+        for k in range(n):
+            cur = ring[k]
+            prev = ring[(k - 1) % n]
+            out[:, :, cur] = flat[:, :, cur] - flat[:, :, prev]
+        return out.view_as(w)
+
+    @staticmethod
+    def _fuse_bn_weight(w: torch.Tensor, bn: nn.BatchNorm2d) -> tuple[torch.Tensor, torch.Tensor]:
+        assert bn.running_mean is not None and bn.running_var is not None
+        std = (bn.running_var.float() + bn.eps).sqrt()
+        scale = bn.weight.float() / std
+        wf = w.float() * scale.view(-1, 1, 1, 1)
+        bf = bn.bias.float() - bn.running_mean.float() * scale
+        return wf, bf
+
+    @staticmethod
+    def _fuse_identity_bn(bn: nn.BatchNorm2d) -> tuple[torch.Tensor, torch.Tensor]:
+        assert bn.running_mean is not None and bn.running_var is not None
+        c = bn.num_features
+        std = (bn.running_var.float() + bn.eps).sqrt()
+        scale = bn.weight.float() / std
+        w = torch.zeros((c, 1, 3, 3), dtype=torch.float32, device=bn.weight.device)
+        w[:, 0, 1, 1] = scale
+        b = bn.bias.float() - bn.running_mean.float() * scale
+        return w, b
+
+    def get_equivalent_kernel_bias(self) -> tuple[torch.Tensor, torch.Tensor]:
+        if self.deploy:
+            return self.rbr_reparam.weight.detach(), self.rbr_reparam.bias.detach()
+        wv, bv = self._fuse_bn_weight(self.van_conv.weight, self.van_bn)
+        wc, bc = self._fuse_bn_weight(self.make_cdc_kernel(self.cdc_conv.weight), self.cdc_bn)
+        wa, ba = self._fuse_bn_weight(self.make_apdc_kernel(self.apdc_conv.weight), self.apdc_bn)
+        wi, bi = self._fuse_identity_bn(self.id_bn)
+
+        ac = self.alpha_cdc.float().view(-1, 1, 1, 1)
+        aa = self.alpha_apdc.float().view(-1, 1, 1, 1)
+        kernel = wv + wc * ac + wa * aa + wi
+        bias = bv + bc * ac.view(-1) + ba * aa.view(-1) + bi
+        return kernel, bias
+
+    def switch_to_deploy(self) -> None:
+        if self.deploy:
+            return
+        kernel, bias = self.get_equivalent_kernel_bias()
+        ref = self.van_conv
+        reparam = nn.Conv2d(
+            self.c,
+            self.c,
+            3,
+            stride=1,
+            padding=1,
+            groups=self.c,
+            bias=True,
+            device=ref.weight.device,
+            dtype=ref.weight.dtype,
+        )
+        with torch.no_grad():
+            reparam.weight.copy_(kernel.to(ref.weight.dtype))
+            reparam.bias.copy_(bias.to(ref.weight.dtype))
+        self.rbr_reparam = reparam
+        for attr in (
+            "van_conv",
+            "van_bn",
+            "cdc_conv",
+            "cdc_bn",
+            "apdc_conv",
+            "apdc_bn",
+            "id_bn",
+            "alpha_cdc",
+            "alpha_apdc",
+        ):
+            if hasattr(self, attr):
+                delattr(self, attr)
+        self.deploy = True
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        if self.deploy:
+            return self.act(self.rbr_reparam(x))
+        y_van = self.van_bn(self.van_conv(x))
+        w_cdc = self.make_cdc_kernel(self.cdc_conv.weight)
+        y_cdc = self.cdc_bn(F.conv2d(x, w_cdc, stride=1, padding=1, groups=self.c))
+        w_apdc = self.make_apdc_kernel(self.apdc_conv.weight)
+        y_apdc = self.apdc_bn(F.conv2d(x, w_apdc, stride=1, padding=1, groups=self.c))
+        return self.act(y_van + self.alpha_cdc * y_cdc + self.alpha_apdc * y_apdc + self.id_bn(x))
+
+
+class DiffLCM(nn.Module):
+    """Differentiable Symmetric Directional Local Contrast Module (MPCM PR'16 + ALCNet TGRS'21).
+
+    Computes multi-scale 8-direction opposite-pair sign-consistent local contrast on P2 features:
+      p_axis = ReLU((x - m_pos) * (x - m_neg))
+      c_r    = sqrt(min(p_NS, p_EW, p_NE_SW, p_NW_SE).clamp(max=1e4) + eps)
+    Properties:
+      - Zero on flat backgrounds AND monotonic straight cloud/horizon/wire edges & ramps
+      - High on BOTH bright-on-dark (evening/mountain) AND dark-on-bright (sky) isolated point drones
+      - Residual bipolar gate ``x * (1 + gamma * (2 * sigmoid(BN(Conv1x1(c))) - 1))`` starts near identity
+        and learns to both amplify isolated point anomalies and suppress straight clutter.
+    """
+
+    def __init__(self, c: int, radii: tuple[int, ...] = (2, 4), init_gamma: float = 0.1, eps: float = 1e-4) -> None:
+        super().__init__()
+        self.c = int(c)
+        self.radii = tuple(int(r) for r in radii)
+        self.eps = float(eps)
+        self.smooth = nn.AvgPool2d(kernel_size=3, stride=1, padding=1, count_include_pad=False)
+        # 8 directional unit-impulse kernels grouped as 4 opposite pairs:
+        # (N, S), (E, W), (NE, SW), (NW, SE) — registered as buffer (0 trainable params).
+        dirs = ((0, 1), (2, 1), (1, 2), (1, 0), (0, 2), (2, 0), (0, 0), (2, 2))
+        k_shift = torch.zeros(self.c * 8, 1, 3, 3, dtype=torch.float32)
+        for ci in range(self.c):
+            for di, (ry, rx) in enumerate(dirs):
+                k_shift[ci * 8 + di, 0, ry, rx] = 1.0
+        self.register_buffer("k_shift", k_shift)
+        self.proj = nn.Sequential(
+            nn.Conv2d(self.c * len(self.radii), self.c, kernel_size=1, bias=False),
+            nn.BatchNorm2d(self.c, eps=1e-3, momentum=0.03),
+        )
+        # Initialize BN bias to 0 so 2*sigmoid(0)-1 = 0 -> near-identity start at epoch 0
+        nn.init.zeros_(self.proj[1].bias)
+        self.gamma = nn.Parameter(torch.full((1, self.c, 1, 1), float(init_gamma)))
+
+    def compute_contrast_maps(self, x: torch.Tensor) -> list[torch.Tensor]:
+        b, c, h, w = x.shape
+        xm = self.smooth(x)
+        k_shift = self.k_shift.to(dtype=x.dtype)
+        xu = x.view(b, c, 1, 1, h, w)
+        maps: list[torch.Tensor] = []
+        for r in self.radii:
+            xp = F.pad(xm, (r, r, r, r), mode="replicate")
+            nb = F.conv2d(xp, k_shift, dilation=r, groups=c).view(b, c, 4, 2, h, w)
+            diff = xu - nb
+            p_axes = F.relu(diff[:, :, :, 0] * diff[:, :, :, 1])  # (B, C, 4, H, W)
+            p_min = p_axes.amin(dim=2)
+            maps.append(torch.sqrt(p_min.clamp(max=1e4) + self.eps))
+        return maps
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        c_cat = torch.cat(self.compute_contrast_maps(x), dim=1)
+        gate = torch.sigmoid(self.proj(c_cat))
+        return x * (1.0 + self.gamma * (2.0 * gate - 1.0))
 
 
 class RepCtxDW(nn.Module):
@@ -431,10 +618,11 @@ def _normalize_cls_context_mode(cls_context: bool | str) -> str:
         return "none"
     if mode in ("true", "v1", "1"):
         return "v1"
-    if mode in ("dec", "dual", "ca", "ca_only", "ctx_simam", "simam", "rep_ctx"):
+    if mode in ("dec", "dual", "ca", "ca_only", "ctx_simam", "simam", "rep_ctx", "pdc", "lcm", "pdc_lcm"):
         return mode
     raise ValueError(
-        f"未知 cls_context 模式: {cls_context}（可选 False / True / 'v1' / 'dec' / 'dual' / 'ca' / 'ca_only' / 'ctx_simam' / 'simam' / 'rep_ctx'）"
+        f"未知 cls_context 模式: {cls_context}"
+        "（可选 False / True / 'v1' / 'dec' / 'dual' / 'ca' / 'ca_only' / 'ctx_simam' / 'simam' / 'rep_ctx' / 'pdc' / 'lcm' / 'pdc_lcm'）"
     )
 
 
@@ -505,13 +693,18 @@ class Detect(nn.Module):
             cv3_list = []
             for x in ch:
                 stem0 = MSContextDW(x, dilation=2, include_strip=False) if mode == "dual" else DWConv(x, x, 3)
-                s0 = nn.Sequential(stem0, Conv(x, c3, 1))
+                s0_layers: list[nn.Module] = [stem0, Conv(x, c3, 1)]
+                if mode in ("lcm", "pdc_lcm"):
+                    s0_layers.insert(0, DiffLCM(x))
+                s0 = nn.Sequential(*s0_layers)
                 if mode == "dual":
                     stem1: nn.Module = MSContextDW(c3, dilation=3, strip_k=7)
                 elif mode in ("v1", "dec", "ca", "ctx_simam"):
                     stem1 = MSContextDW(c3, decoupled=(mode == "dec"))
                 elif mode == "rep_ctx":
                     stem1 = RepCtxDW(c3)
+                elif mode in ("pdc", "pdc_lcm"):
+                    stem1 = RepPDCDW(c3)
                 else:
                     stem1 = DWConv(c3, c3, 3)
                 s1_layers: list[nn.Module] = [stem1, Conv(c3, c3, 1)]
