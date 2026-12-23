@@ -43,9 +43,9 @@
 \vspace{3pt}
 \begin{minipage}{0.98\textwidth}
   \small\setlength{\parindent}{2em}
-  \textbf{摘要：}\textbf{【目的】}针对复杂航拍背景下弱小无人机目标像素占比极低（Det\_Fly 测试集 78.6\% 目标等效边长不足 16 px）、现有多尺度检测模型存在高层检测头冗余及深层参数过剩的问题，提出一种轻量化单尺度高分辨率检测模型系列 AELI-YOLO（取 Aero-Lite 之意），融合单尺度 P2 架构重构、分层保护式物理通道剪枝与前景光晕掩膜知识蒸馏，实现高精度与高实时推理的统一。\textbf{【方法】}首先通过逐检测头归因与模块复杂度审计定位通用三尺度检测器在极小目标任务下的结构失配，移除零贡献的 P4/P5 检测支路及自底向上路径聚合网络（PAN），将主干 Stage 5 通道宽度减半（Lite5）并把检测头前移至高分辨率 P2 特征层（160$\times$160，步长 4）；在分类分支中对比多尺度上下文坐标注意力分支（AELI-YOLO-CtxCA，64 通道）与高规整宽通道分支（AELI-YOLO-Base，128 通道）。其次，针对深层参数集中（81.9\%）而定位分支算力占比高（21.6\%）的失配特征，提出分层保护式一阶泰勒物理通道剪枝策略：对浅层边缘与分类支路（Stem、Stage 2、降维层-3、C3k2-P2 及分类分支）实施零剪枝保护，对其余层执行带耦合依赖同步与 8 通道对齐的实体张量裁剪，得到紧凑版 AELI-YOLO-S（1.097M）、超轻旗舰 AELI-YOLO-T（0.777M）与极微版 AELI-YOLO-N（0.523M）。最后，面向极小目标前景稀疏性，设计基于 3$\times$3 最大池化前景光晕掩膜的 P2 知识蒸馏损失（归一化权重置于通道 Softmax 之外），联合置信度加权分布焦点损失（DFL）边界蒸馏与前景/难负背景双域分类蒸馏，以同源冻结 AELI-YOLO-S 指导 -T/-N 恢复边界表征。\textbf{【结果】}在 Det\_Fly 标准测试集（1 501 幅 4K 等比缩放图像，640$\times$640）上：1）以官方 Ultralytics YOLO11s（9.413M，21.42G，mAP@0.5=93.30\%，mAP@0.5:0.95=58.93\%，<16 px 召回 86.73\%，TensorRT FP16 为 0.6731 ms / 1 485.7 帧/s / 22.49 MB）为主基准，并横向对比 YOLO11n（2.582M，91.71\%）与 YOLOv10n（2.265M，91.36\%）。2）在双随机种子（seed=42、43）同起点配对验证中，紧凑版 AELI-YOLO-S（1.097M，11.73G）取得 94.92$\pm$0.00\% mAP@0.5、60.51$\pm$0.25\% mAP@0.5:0.95 与 91.53$\pm$0.24\% <16 px 召回；超轻旗舰 AELI-YOLO-T (KD)（0.777M，10.60G）在双种子上全面超越教师母体，达到 94.93$\pm$0.20\% mAP@0.5（单种子最高 95.07\%）、60.94$\pm$0.23\% mAP@0.5:0.95（最高 61.10\%）及 91.57$\pm$0.18\% <16 px 召回，相对官方 YOLO11s 参数缩减 91.7\%、mAP@0.5 提升 1.63 个百分点、mAP@0.5:0.95 提升 2.01 个百分点、<16 px 召回提升 4.84 个百分点，TensorRT FP16（4.36 MB 引擎）达 0.4841 ms（2 065.5 帧/s，提速 39.0\%）。3）极微版 AELI-YOLO-N（0.523M，8.82G）参数仅占官方 YOLO11s 的 5.6\%（较 YOLO11n / YOLOv10n 小 4.3$\sim$4.9 倍），纯微调与蒸馏双种子分别达 94.54$\pm$0.12\% / 59.82$\pm$0.18\% 与 94.22$\pm$0.19\% / 60.14$\pm$0.24\%，TensorRT FP16（3.97$\sim$4.12 MB 引擎）分别达 2 142.0 与 2 148.0 帧/s（0.4669 / 0.4656 ms）。4）将官方 YOLO11n 分类权重由默认 0.5 降至 0.025 后精度暴跌至 83.74\%，排除分类权重偏低带来虚假增益的可能；全部 AELI-YOLO 导出模型 TensorRT FP16 漂移收敛于 $-$0.17$\sim$+0.03 个百分点内。\textbf{【结论】}AELI-YOLO 通过单尺度 P2 结构重构、规整宽分类头设计、分层保护式物理通道剪枝与空间光晕掩膜蒸馏，在相对官方 YOLO11s 参数缩减 88.3\%$\sim$94.4\% 的前提下全面刷新精度与实时吞吐帕累托前沿，显著优于官方 YOLO11s、YOLO11n 与 YOLOv10n。\par
+  \textbf{摘要：}\textbf{【目的】}针对复杂航拍场景下弱小无人机目标尺度小、特征信息有限，以及现有多尺度检测网络存在参数冗余和计算开销较大的问题，提出一种轻量化单尺度无人机检测方法 AELI-YOLO，以提升极小目标检测精度和模型推理效率。\textbf{【方法】}首先，设计单尺度高分辨率 P2 检测架构，通过移除冗余高层检测分支及简化特征融合路径，增强网络对极小目标的特征表征能力。其次，提出分层保护式物理通道剪枝策略，根据不同网络层的特征表征与计算贡献差异，对关键特征提取层实施保护，并对其余网络层进行结构化通道裁剪，以降低模型参数量和计算复杂度。最后，针对极小目标前景区域稀疏的问题，设计前景光晕掩膜知识蒸馏方法，通过扩大前景区域的蒸馏关注范围，并结合边界与分类知识迁移，提升轻量化学生模型的特征表达与检测能力。\textbf{【结果】}在 Det\_Fly 无人机检测数据集上，所提方法取得了较好的检测性能。其中，AELI-YOLO-T 模型参数量仅为 0.777M，相较官方 YOLO11s 减少 91.7\%，mAP@0.5 和 mAP@0.5:0.95 分别达到 94.93\% 和 60.94\%，较 YOLO11s 分别提升 1.63 和 2.01 个百分点，极小目标（等效边长小于 16 px）召回率达到 91.57\%，提升 4.84 个百分点。在 TensorRT FP16 部署环境下，模型推理速度达到 2 065.5 FPS，较 YOLO11s 提升 39.0\%。进一步地，AELI-YOLO-N 将参数量压缩至 0.523M，在保持较高检测精度的同时实现了更高的推理吞吐率。\textbf{【结论】}所提方法通过单尺度高分辨率检测架构、分层保护式物理通道剪枝及前景光晕掩膜知识蒸馏，有效降低了弱小无人机检测模型的参数规模，并兼顾了极小目标检测精度与实时推理效率，为资源受限场景下的无人机检测提供了一种轻量化解决方案。\par
   \vspace{3pt}
-  \noindent\textbf{关键词：}弱小无人机检测；AELI-YOLO；单尺度 P2；分层物理通道剪枝；前景光晕掩膜蒸馏；TensorRT 部署\par
+  \noindent\textbf{关键词：}弱小无人机检测；轻量化目标检测；单尺度检测；结构化通道剪枝；知识蒸馏\par
   \vspace{2pt}
   \noindent\textbf{中图分类号：}TP391.41\qquad\textbf{文献标志码：}A\qquad\textbf{文章编号：}[投稿后填写]\par
   \vspace{5pt}\hrule height 0.5pt\vspace{5pt}
@@ -56,9 +56,9 @@
     {\footnotesize ([1. Institution / Department Name, City PostalCode, China])\par}
   \end{center}
   \vspace{2pt}
-  \noindent\textbf{Abstract:} \textbf{[Objective]} Detecting tiny unmanned aerial vehicles (UAVs) in complex aerial backgrounds remains challenging because targets span only a few pixels (78.6\% of ground-truth boxes in the Det\_Fly test set have equivalent side length under 16 px), while conventional multi-scale detectors suffer from redundant high-stride detection heads and heavily over-parameterized deep stages. We propose AELI-YOLO (Aero-Lite YOLO), a lightweight single-scale P2 detector family built via structural reconstruction, layer-wise protected physical channel pruning, and spatial-halo masked knowledge distillation. \textbf{[Method]} First, head-attribution and per-module cost audits remove zero-contribution P4/P5 heads and the bottom-up PAN path, halve Stage 5 width (Lite5), and shift detection to stride-4 P2 features (160$\times$160). Two complementary classification heads are compared: AELI-YOLO-CtxCA (64-channel multi-scale depthwise context plus coordinate attention) and AELI-YOLO-Base (128-channel regular depthwise-separable head). Second, addressing the mismatch between deep-layer parameters (81.9\%) and box-branch compute (21.6\%), first-order Taylor physical channel pruning strictly protects shallow edge and classification layers while slicing remaining stages and the box branch with coupled dependency synchronization and 8-channel alignment, yielding AELI-YOLO-S (1.097M), AELI-YOLO-T (0.777M), and AELI-YOLO-N (0.523M). Third, a spatial-halo masked P2 distillation loss combines Softmax-external normalized 3$\times$3 max-pooled halo CWD, confidence-weighted DFL boundary distillation, and foreground/hard-negative dual-domain classification distillation, using frozen AELI-YOLO-S to guide -T and -N. \textbf{[Result]} On the standard Det\_Fly test split (1 501 images, 640$\times$640): (1) Official Ultralytics YOLO11s (9.413M, 21.42G) serves as the primary baseline (93.30\% mAP@0.5, 58.93\% mAP@0.5:0.95, 86.73\% <16 px recall, 0.6731 ms / 1 485.7 FPS / 22.49 MB in TRT FP16), alongside YOLO11n (2.582M, 91.71\%) and YOLOv10n (2.265M, 91.36\%). (2) Across paired seeds 42 and 43, AELI-YOLO-S (1.097M, 11.73G) achieves 94.92$\pm$0.00\% mAP@0.5 and 60.51$\pm$0.25\% mAP@0.5:0.95. Distilled AELI-YOLO-T (KD) (0.777M, 10.60G) surpasses its own teacher on both seeds, reaching 94.93$\pm$0.20\% mAP@0.5 (peak 95.07\%), 60.94$\pm$0.23\% mAP@0.5:0.95 (peak 61.10\%), and 91.57$\pm$0.18\% <16 px recall—reducing parameters by 91.7\% and improving mAP@0.5, mAP@0.5:0.95, and <16 px recall by +1.63, +2.01, and +4.84 percentage points over official YOLO11s while running at 2 065.5 FPS (0.4841 ms, 4.36 MB engine, +39.0\% faster). (3) Extreme AELI-YOLO-N (0.523M, 8.82G; 94.4\% fewer parameters than official YOLO11s and 4.3$\times$–4.9$\times$ smaller than YOLOv10n/YOLO11n) achieves 94.54$\pm$0.12\% / 59.82$\pm$0.18\% (FT, 2 142.0 FPS) and 94.22$\pm$0.19\% / 60.14$\pm$0.24\% (KD, 2 148.0 FPS, 3.97 MB engine). (4) Lowering official YOLO11n's cls weight from 0.5 to 0.025 drops mAP@0.5 to 83.74\%, ruling out loss-gain artifacts. TRT FP16 drift vs. PyTorch FP32 remains within $-$0.17 to +0.03 percentage points across all exported AELI-YOLO models. \textbf{[Conclusion]} AELI-YOLO cuts parameters by 88.3\%–94.4\% relative to official YOLO11s while simultaneously surpassing official YOLO11s, YOLO11n, and YOLOv10n in accuracy, tiny-target recall, engine size, and TensorRT FP16 throughput, establishing a strong Pareto frontier for real-time tiny UAV detection.\par
+  \noindent\textbf{Abstract:} \textbf{[Objective]} To address the limited visual cues of tiny unmanned aerial vehicles (UAVs) in complex aerial scenes and the parameter redundancy and computational overhead of conventional multi-scale detectors, this paper proposes AELI-YOLO, a lightweight single-scale detection method that improves both tiny-target accuracy and inference efficiency. \textbf{[Method]} First, a single-scale high-resolution P2 detection architecture is designed by removing redundant high-stride detection branches and simplifying the feature fusion path to strengthen tiny-target representation. Second, a layer-wise protected physical channel pruning strategy is introduced to preserve critical feature-extraction layers while applying structured channel pruning to redundant layers, thereby reducing parameter count and computational complexity. Finally, a foreground halo-masked knowledge distillation method is further developed to expand the supervision region around tiny-object foregrounds and facilitate feature, localization, and classification knowledge transfer. \textbf{[Result]} On the Det\_Fly UAV detection dataset, the proposed method demonstrates strong performance. Specifically, AELI-YOLO-T contains only 0.777M parameters—91.7\% fewer than official YOLO11s—while achieving 94.93\% mAP@0.5 and 60.94\% mAP@0.5:0.95 (+1.63 and +2.01 percentage points over YOLO11s), with recall on tiny targets (equivalent side length <16 px) reaching 91.57\% (+4.84 percentage points). Under TensorRT FP16 deployment, AELI-YOLO-T reaches 2 065.5 FPS (+39.0\% over YOLO11s). Furthermore, AELI-YOLO-N compresses the model to 0.523M parameters, delivering higher inference throughput while maintaining competitive detection accuracy. \textbf{[Conclusion]} By integrating a single-scale high-resolution P2 architecture, layer-wise protected physical channel pruning, and foreground halo-masked knowledge distillation, AELI-YOLO substantially reduces parameter scale while achieving simultaneous gains in tiny-target accuracy and real-time throughput, offering a practical lightweight solution for resource-constrained UAV detection.\par
   \vspace{2pt}
-  \noindent\textbf{Key words:} tiny UAV detection; AELI-YOLO; single-scale P2; layer-wise physical channel pruning; foreground halo masked distillation; TensorRT deployment\par
+  \noindent\textbf{Key words:} tiny UAV detection; lightweight object detection; single-scale detection; structured channel pruning; knowledge distillation\par
   \vspace{4pt}\hrule height 0.5pt\vspace{3pt}
 \end{minipage}
 \vspace{6pt}
@@ -87,9 +87,9 @@
 
 \noindent\textbf{2）提出分层保护式一阶泰勒物理通道剪枝框架：} 针对深层参数冗余与高分辨率定位分支算力热点的失配，实施``浅层与分类支路零剪枝、深层与定位支路分层重剪''策略，给出 C3k2、SPPF、C2PSA 及定位分支的耦合实体张量裁剪方案并持久化保存结构化通道元数据，构建 AELI-YOLO-S（1.097M）、AELI-YOLO-T（0.777M）与 AELI-YOLO-N（0.523M）三档物理缩容模型。\par\vspace{1.5pt}
 
-\noindent\textbf{3）设计前景光晕掩膜 P2 联合知识蒸馏损失：} 面向弱小目标前景不足 1\% 面积的稀疏性，利用 3$\times$3 最大池化构造目标邻域光晕掩膜并将空间归一化权重置于通道 Softmax 之外以保持概率分布温度与熵，联合置信度加权 DFL 边界蒸馏与前景/难负背景双域分类蒸馏；双随机种子（seed=42、43）配对验证表明，蒸馏使 AELI-YOLO-T 在验证集与测试集上全面反超教师母体，并在极微版 AELI-YOLO-N 上稳定实现定位精修。\par\vspace{1.5pt}
+\noindent\textbf{3）设计前景光晕掩膜 P2 联合知识蒸馏损失：} 面向极小目标前景不足 1\% 面积的稀疏性，通过扩展前景邻域光晕掩膜并将空间权重置于通道 Softmax 之外，联合置信度加权 DFL 边界蒸馏与前景/难负背景双域分类蒸馏；两次独立随机种子（seed=42、43）配对试验显示，蒸馏在 AELI-YOLO-T 上均取得了优于教师母体的测试集均值表现，并在 AELI-YOLO-N 上改善了高 IoU 定位指标。\par\vspace{1.5pt}
 
-\noindent\textbf{4）建立与官方主流检测器的公平横向对比及 TensorRT 对齐基准：} 在同一 Det\_Fly 划分、分辨率（640$\times$640）、FP32 训练协议与 TensorRT FP16 测速口径下，系统对比官方 Ultralytics YOLO11s（9.413M）、YOLO11n（2.582M）、YOLOv10n（2.265M）[16] 及低分类权重对照 YOLO11n（cls=0.025），验证 AELI-YOLO 系列全面主导精度—参数量—吞吐量帕累托前沿。\par\vspace{1.5pt}
+\noindent\textbf{4）建立与官方主流检测器的公平横向对比及 TensorRT 对齐基准：} 在同一 Det\_Fly 划分、分辨率（640$\times$640）、FP32 训练协议与 TensorRT FP16 测速口径下，系统对比官方 Ultralytics YOLO11s（9.413M）、YOLO11n（2.582M）、YOLOv10n（2.265M）[16] 及低分类权重对照 YOLO11n（cls=0.025），在显著压缩参数规模的同时验证了精度与推理速度优势。\par\vspace{1.5pt}
 
 
 \section{检测与压缩方法}
@@ -225,7 +225,7 @@ S_c = \sum_{b=1}^{B_{\mathrm{calib}}}\left|\sum_{i,j,k} w_{c,i,j,k}\cdot \frac{\
 
 \noindent\textbf{5）定位分支算力减负裁剪：} 针对占全网 21.6\% 算力的两层 160$\times$160 高分辨率 3$\times$3 定位卷积，依次按比例裁剪其中间通道，并同步缩减末层 1$\times$1 边界分布投影卷积的输入维度。\par\vspace{1.5pt}
 
-每次物理裁剪完成后，各层精确整数通道配置以结构化元数据形式随模型配置与权重一并保存。在后续验证、分析、导出、微调与蒸馏流程中，只需读取该元数据即可自动重建剪枝后的实体网络拓扑并无缝加载权重。表 2 列出本文预设的 4 档剪枝方案及 W128 系各层实际物理通道数，算法 1 给出完整流程。
+每次物理裁剪完成后，各层精确整数通道配置以结构化元数据形式随模型配置与权重一并保存。在后续验证、分析、导出、微调与蒸馏流程中，只需读取该元数据即可自动重建剪枝后的实体网络拓扑并无缝加载权重。本文主模型系列按规模与定位划分为 3 档：AELI-YOLO-S（Small/Compact 紧凑剪枝版，1.097M，兼任冻结蒸馏教师）、AELI-YOLO-T（Tiny 轻量化学生主推版，0.777M，均衡精度与速度）与 AELI-YOLO-N（Nano 极轻量化版，0.523M，面向极限体积与高吞吐场景）；未剪枝的 AELI-YOLO-Base（3.345M）与 AELI-YOLO-CtxCA（3.331M）仅作为方法构建与消融对比变体。表 2 列出预设剪枝方案及各层实际物理通道数，算法 1 给出完整流程。
 
 \begin{table*}[tbp]
   \centering
@@ -274,7 +274,7 @@ S_c = \sum_{b=1}^{B_{\mathrm{calib}}}\left|\sum_{i,j,k} w_{c,i,j,k}\cdot \frac{\
 
 \subsubsection{空间光晕掩膜与 Softmax 外加权 CWD 特征蒸馏}
 
-在 160$\times$160 的 P2 特征图上，弱小无人机目标所占前景像素不足整图面积的 1\%；若施加全图均匀模仿，超过 99\% 的背景像素梯度将彻底淹没微弱目标特征。本文首先根据真值框生成锚点级前景掩膜 $M_{\mathrm{fg}}$$\in$$\{0,1\}^{B\times HW}$（框边界外扩 0.5 倍步长，并对未覆盖任何锚点的极端子步长目标启用最近锚点兜底），再经 3$\times$3 最大池化构建覆盖目标边缘上下文的光晕掩膜：
+在 160$\times$160 的 P2 特征图上，弱小无人机目标所占前景像素不足整图面积的 1\%；若施加全图均匀模仿，超过 99\% 的背景像素梯度将淹没微弱目标特征。另一方面，仅使用紧贴真值框的普通二值前景掩膜同样存在明显不足：首先，极小目标往往仅占据数个特征网格，硬边界掩膜监督范围过于稀疏且对微弱标注抖动敏感；其次，它割裂了目标本体与紧邻背景之间的语义边界。为此，本文通过 3$\times$3 最大池化将前景掩膜向外平滑扩张 1 格形成``前景光晕''区域——扩张后的光晕带一方面为微弱目标提供缓冲监督域、提升对亚像素框偏差的容忍度，另一方面向学生传递``目标边缘—紧邻局部背景''的对比过渡特征，使其学会在抑制邻近云边、树梢或灯点杂波的同时保留中心峰值响应。具体实现中，先由真值框生成锚点级前景掩膜 $M_{\mathrm{fg}}$$\in$$\{0,1\}^{B\times HW}$（框边界外扩 0.5 倍步长，并对未覆盖任何锚点的极端子步长目标启用最近锚点兜底），再经 3$\times$3 最大池化得到光晕权重：
 
 \begin{equation}
 \mathbf{H} = \mathrm{MaxPool}_{3\times 3}(\mathbf{M}_{\mathrm{fg}}),\qquad W_{b,i} = w_{\mathrm{bg}} + (w_{\mathrm{fg}} - w_{\mathrm{bg}})H_{b,i}
@@ -608,17 +608,17 @@ S_c = \sum_{b=1}^{B_{\mathrm{calib}}}\left|\sum_{i,j,k} w_{c,i,j,k}\cdot \frac{\
     \bottomrule
   \end{tabular}%
   }
-  \vspace{2pt}\par\raggedright\scriptsize 注：KD 组第 50 周期特征/DFL/分类蒸馏损失均高度稳定：AELI-YOLO-T 为 0.0164/0.0132$\sim$0.0134/0.0207，AELI-YOLO-N 为 0.0200$\sim$0.0202/0.0378$\sim$0.0380/0.0208。括号``低/无/双/偏/抑''依次为低置信度、无响应、双弱、框偏移及 NMS 抑制漏检；seed=42 中 AELI-YOLO-S/T(FT)/T(KD)/N(FT)/N(KD) 误检 FP 依次为 60/69/74/64/68。
+  \vspace{2pt}\par\raggedright\scriptsize 注：KD 组第 50 周期特征/DFL/分类蒸馏损失在两次重复试验中数值接近：AELI-YOLO-T 为 0.0164/0.0132$\sim$0.0134/0.0207，AELI-YOLO-N 为 0.0200$\sim$0.0202/0.0378$\sim$0.0380/0.0208。均值$\pm$标准差基于 n=2（seed=42、43）计算，仅反映当前两组重复的波动范围；括号``低/无/双/偏/抑''依次为低置信度、无响应、双弱、框偏移及 NMS 抑制漏检；seed=42 中 AELI-YOLO-S/T(FT)/T(KD)/N(FT)/N(KD) 误检 FP 依次为 60/69/74/64/68。
 \end{table*}
 
 \begin{figure*}[tbp]
   \centering
   \includegraphics[width=0.96\textwidth]{figures/fig6_distill_convergence.pdf}
-  \caption*{图 6\quad 双随机种子（seed=42、43）下纯微调与前景光晕掩膜蒸馏的验证集 mAP@0.5:0.95 收敛带（a）及训练损失（b）\\\small Fig.~6\quad Dual-seed validation mAP@0.5:0.95 convergence bands (a) and training box / masked feature distillation losses (b)}
+  \caption*{图 6\quad 两次独立随机种子（seed=42、43）下纯微调与前景光晕掩膜蒸馏的验证集 mAP@0.5:0.95 收敛范围（a）及训练损失（b）\\\small Fig.~6\quad Validation mAP@0.5:0.95 convergence bands across seeds 42 and 43 (a) and training box / masked feature distillation losses (b)}
   \label{fig:6}
 \end{figure*}
 
-表 10 与图 6 的双随机种子配对验证给出了极为清晰的机制结论：1）在超轻旗舰 AELI-YOLO-T（0.777M）上，掩膜蒸馏取得双种子全线同向正增益——测试集 mAP@0.5 均值提升 0.19 个百分点至 94.93$\pm$0.20\%（seed=43 创全场最高 95.07\%），mAP@0.5:0.95 均值提升 0.35 个百分点至 60.94$\pm$0.23\%（最高 61.10\%），<16 px 召回升至 91.57$\pm$0.18\%，框偏移漏检稳定降低（11$\rightarrow$7、8$\rightarrow$6），在双种子均值上全面反超 1.097M 教师母体 AELI-YOLO-S（94.92\% / 60.51\%）。2）在极微版 AELI-YOLO-N（0.523M）上，蒸馏呈现一致且可复现的``高 IoU 定位精修 vs. 置信度竞争''权衡：双种子验证集与测试集 mAP@0.5:0.95 全部同向提高（测试集均值 +0.32 个百分点）、框偏移漏检在两个种子上均减少 3 例（12$\rightarrow$9、14$\rightarrow$11）、<16 px 召回方差由 $\pm$0.54\% 压紧至 $\pm$0.06\%；代价是 NMS 抑制漏检稳定升至 6 例，使测试集 mAP@0.5 均值略降 0.32 个百分点（94.22\% 对 94.54\%）。实际部署中若追求最高 mAP@0.5 可选用纯微调版 AELI-YOLO-N (FT)，若追求高 IoU 定位稳定性与最小引擎体积则优选 AELI-YOLO-N (KD)。
+表 10 与图 6 汇总了两次独立随机种子（seed=42、43，样本量 n=2）同起点配对试验的观察结果（注：两组重复可展示变化方向，尚不足以断言严格的统计显著性）：1）在轻量化学生 AELI-YOLO-T（0.777M）上，掩膜蒸馏在两次试验中均取得了高于纯微调的测试集结果——mAP@0.5 均值提升 0.19 个百分点至 94.93$\pm$0.20\%（seed=43 单次达 95.07\%），mAP@0.5:0.95 均值提升 0.35 个百分点至 60.94$\pm$0.23\%（单次达 61.10\%），<16 px 召回升至 91.57$\pm$0.18\%，框偏移漏检均有所减少（11$\rightarrow$7、8$\rightarrow$6），均值略高于教师模型 AELI-YOLO-S（94.92\% / 60.51\%）。2）在极轻量化模型 AELI-YOLO-N（0.523M）上，两次试验均呈现出``高 IoU 定位改善与置信度竞争并存''的权衡：验证集与测试集 mAP@0.5:0.95 均有所提高（测试集均值 +0.32 个百分点）、框偏移漏检均减少 3 例（12$\rightarrow$9、14$\rightarrow$11）；但 NMS 抑制漏检均升至 6 例，使测试集 mAP@0.5 均值略降 0.32 个百分点（94.22\% 对 94.54\%）。实际选型中，若侧重 mAP@0.5 可选用纯微调版 AELI-YOLO-N (FT)，若侧重高 IoU 边界精度则可选用蒸馏版 AELI-YOLO-N (KD)。
 
 
 \subsection{ONNX / TensorRT FP16 部署对齐与帕累托前沿分析}
@@ -660,7 +660,7 @@ S_c = \sum_{b=1}^{B_{\mathrm{calib}}}\left|\sum_{i,j,k} w_{c,i,j,k}\cdot \frac{\
   \label{fig:7}
 \end{figure*}
 
-部署对齐揭示了 3 项关键工程结论：1）突破即时执行调度瓶颈。在 PyTorch 即时执行模式下，调度开销约占 5.6$\sim$6.3 ms，掩盖了 3.34M 与 0.52M 模型之间的算力差距（5.77 ms 对 5.63 ms）；经 TensorRT 图融合后，算力差异彻底显现——AELI-YOLO-CtxCA 系因 404 节点碎片延迟停留在 0.565$\sim$0.603 ms，而仅 366 节点的 AELI-YOLO 主系在 -T (KD) 与 -N (KD) 上分别达到 0.4841 ms（2 065.5 帧/s）与 0.4656 ms（2 148.0 帧/s）。2）FP16 数值稳定性。PyTorch 原生半精度推理不仅耗时反而变慢，还伴随 $-$0.28$\sim$$-$0.49 个百分点的 mAP@0.5 退化；而 TensorRT FP16 依靠混合精度累加与核融合，将全部 11 组模型的 $\Delta$mAP@0.5 严格控制在 $-$0.17$\sim$+0.03 个百分点内，最小余弦相似度 $\ge$0.999999972，平均匹配框 IoU 达 0.9934$\sim$0.9982。3）三档帕累托选型。图 7(b) 中由 AELI-YOLO 主系绝对主导帕累托前沿：高精优选 AELI-YOLO-S（1.097M，94.92\%），综合旗舰优选 AELI-YOLO-T (KD)（0.777M，双种子 94.93\% / 60.94\%，2 065.5 帧/s），极限轻量优选 AELI-YOLO-N (KD)（0.523M，ONNX 2.37 MB，TRT 3.97 MB，2 148.0 帧/s；若偏好更高 mAP@0.5 可选纯微调版 AELI-YOLO-N (FT)，94.57\%，2 142.0 帧/s）。
+部署对齐揭示了 3 项关键工程结论：1）突破即时执行调度瓶颈。在 PyTorch 即时执行模式下，调度开销约占 5.6$\sim$6.3 ms，掩盖了 3.34M 与 0.52M 模型之间的算力差距（5.77 ms 对 5.63 ms）；经 TensorRT 图融合后，算力差异显现——AELI-YOLO-CtxCA 系因 404 节点碎片延迟停留在 0.565$\sim$0.603 ms，而仅 366 节点的 AELI-YOLO 主系在 -T (KD) 与 -N (KD) 上分别达到 0.4841 ms（2 065.5 帧/s）与 0.4656 ms（2 148.0 帧/s）。2）FP16 数值稳定性。PyTorch 原生半精度推理不仅耗时反而变慢，还伴随 $-$0.28$\sim$$-$0.49 个百分点的 mAP@0.5 退化；而 TensorRT FP16 依靠混合精度累加与核融合，将全部 11 组模型的 $\Delta$mAP@0.5 控制在 $-$0.17$\sim$+0.03 个百分点内，最小余弦相似度 $\ge$0.999999972，平均匹配框 IoU 达 0.9934$\sim$0.9982。3）三档部署选型。如图 7(b) 所示，AELI-YOLO 主系在当前评测基准中处于较优的速度—精度权衡位置：高精度需求可选用 AELI-YOLO-S（1.097M，94.92\%），均衡优选 AELI-YOLO-T (KD)（0.777M，94.93\% / 60.94\%，2 065.5 帧/s），极低参数需求可选用 AELI-YOLO-N (KD)（0.523M，ONNX 2.37 MB，TRT 3.97 MB，2 148.0 帧/s；若偏好更高 mAP@0.5 可选纯微调版 AELI-YOLO-N (FT)，94.57\%，2 142.0 帧/s）。
 
 
 \subsection{与官方主流检测器的公平横向对比}
@@ -694,7 +694,7 @@ S_c = \sum_{b=1}^{B_{\mathrm{calib}}}\left|\sum_{i,j,k} w_{c,i,j,k}\cdot \frac{\
   \vspace{2pt}\par\raggedright\scriptsize 注：*AELI-YOLO 各行精度与 <16 px 召回为 PyTorch 多种子均值$\pm$标准差，TRT FP16 体积与耗时取自 seed=42 导出（FP16 漂移均 $\le$0.06 个百分点，见表 11）。全部延迟为 RTX 4090 上 640$\times$640 批大小 1 纯前向耗时（不含 NMS）。
 \end{table*}
 
-表 12 提供了 4 项极具说服力的外部验证结论：1）以更强的真官方 YOLO11s（9.413M，93.30\%）为基准，AELI-YOLO-T (KD)（0.777M）仍实现参数量缩减 91.7\%、引擎体积缩至 1/5.2，mAP@0.5、mAP@0.5:0.95 与 <16 px 召回分别净增 +1.63、+2.01 与 +4.84 个百分点，TensorRT FP16 吞吐提升 39.0\%。2）相对同量级官方轻量模型 YOLO11n（2.582M）与 YOLOv10n（2.265M），最小档 AELI-YOLO-N（0.523M）参数量仅为其 1/4.9 与 1/4.3、引擎仅约一半大，但 mAP@0.5 领先 2.51$\sim$3.18 个百分点、mAP@0.5:0.95 领先 3.68$\sim$4.21 个百分点、<16 px 召回领先 6.06$\sim$8.14 个百分点，且 TRT FP16 延迟仍最低（0.4656 ms 对 0.5264 / 0.4888 ms）。3）计算量与实测延迟权衡分析：由于单 P2 检测头运行在 160$\times$160 高分辨率上，AELI-YOLO-T/N 的 FLOPs（10.60G / 8.82G）高于 P3 起步的 YOLO11n/v10n（6.37G / 6.59G）；但得益于 366 节点规整拓扑与极窄深层通道，其在 GPU TensorRT 上反而获得了更低延迟，不过在显存带宽严重受限的嵌入式芯片上的实际加速比仍需进一步实测。4）反事实分类权重验证：将官方 YOLO11n 的分类权重从默认 0.5 降至 0.025 后，mAP@0.5 暴跌 7.97 个百分点至 83.74\%（漏检由 156 翻倍至 313），排除``仅靠调低分类权重获益''的质疑，同时揭示早期自实现基线 YOLO11s*（87.34\%）低于官方 YOLO11s（93.30\%）的主要原因在于其更低的分类损失系数（0.00625）。
+表 12 呈现了 4 项关键对比结论：1）以官方 YOLO11s（9.413M，93.30\%）为基准，AELI-YOLO-T (KD)（0.777M）在参数量减少 91.7\%、引擎体积缩至 1/5.2 的同时，mAP@0.5、mAP@0.5:0.95 与 <16 px 召回分别提升 1.63、2.01 与 4.84 个百分点，TensorRT FP16 推理吞吐提升 39.0\%。2）相对官方轻量模型 YOLO11n（2.582M）与 YOLOv10n（2.265M），最小档 AELI-YOLO-N（0.523M）参数量仅为其 1/4.9 与 1/4.3、引擎体积约缩减一半，同时 mAP@0.5 高出 2.51$\sim$3.18 个百分点、mAP@0.5:0.95 高出 3.68$\sim$4.21 个百分点、<16 px 召回高出 6.06$\sim$8.14 个百分点，在 RTX 4090 TensorRT FP16 上延迟亦略低（0.4656 ms 对 0.5264 / 0.4888 ms）。3）参数轻量化不等于计算轻量化：值得特别指出，尽管 AELI-YOLO-T/N 的参数量仅为 YOLO11n 的 30.1\% 与 20.3\%，但其 FLOPs（10.60G 与 8.82G）仍高于以步长 8（P3，80$\times$80）起步的 YOLO11n（6.37G）和 YOLOv10n（6.59G）。这源于单 P2 检测头将空间网格分辨率扩大至 160$\times$160（面积为 P3 的 4 倍），从而显著放大了高分辨率浅层与检测头的乘加运算及特征图访存。在算力充裕、擅长核融合的桌面级 GPU TensorRT 上，366 节点的规整图结构与极窄深层通道抵消了该开销并获得更低延迟；但在显存带宽受限的嵌入式芯片上，高分辨率特征读写仍可能成为主要瓶颈，故本文在结论中不以桌面端 FPS 直接外推边缘板卡性能。4）分类权重公平性对照：将官方 YOLO11n 的分类权重从默认 0.5 降至 0.025 后，mAP@0.5 由 91.71\% 降至 83.74\%（漏检由 156 增至 313），排除了``通过压低分类权重获取虚假对比增益''的可能性，并解释了早期自实现基线 YOLO11s*（87.34\%，分类系数 0.00625）低于官方 YOLO11s（93.30\%）的主要原因。
 
 
 \subsection{定性检测与分类响应热力图可视化}
@@ -717,20 +717,20 @@ S_c = \sum_{b=1}^{B_{\mathrm{calib}}}\left|\sum_{i,j,k} w_{c,i,j,k}\cdot \frac{\
 
 \noindent\textbf{2）测试子序列难度分布与单帧极限：} 按 Det\_Fly 测试集两段航拍子序列统计（子序列 1 含 470 个真值框，子序列 2 含 1 031 个真值框），YOLO11s* 漏检分别为 51 例（10.9\%）与 231 例（22.4\%）；经本文方法优化压缩后，AELI-YOLO-T (KD)（seed=42）将其分别降至 17 例（3.6\%）与 88 例（8.5\%），AELI-YOLO-N (KD)（seed=42）达 15 例（3.2\%）与 97 例（9.4\%）。剩余难例高度集中于子序列 2 中的极低信噪比、远景强纹理遮挡帧（约 18$\sim$20 例无响应目标分类峰值中位数接近零），说明单帧空间检测正逼近信息上限，未来需借助时序多帧关联突破。\par\vspace{1.5pt}
 
-\noindent\textbf{3）研究局限性：} 其一，第二阶段蒸馏目前完成了 seed=42、43 双种子配对复现，仍待补充 seed=44 与逐项蒸馏组件消融（特征/DFL/分类及无掩膜 CWD 对照），并扩展更多外部基准（如 YOLOv8n/s、P2 变体与 RT-DETR）。其二，当前部署耗时测于桌面级 RTX 4090 的 FP16 纯前向精度，且 P2 高分辨率头的 FLOPs（8.82$\sim$10.60G）高于 YOLO11n（6.37G），在显存带宽受限的嵌入式芯片（如 Jetson Orin 系列）上的实测帧率、功耗、端到端前后处理开销及 INT8 量化仍有待后续补测。\par\vspace{1.5pt}
+\noindent\textbf{3）研究局限性：} 其一，第二阶段蒸馏目前仅完成了 seed=42、43 两次独立随机种子重复试验（n=2），虽呈现出一致的改善趋势，但尚不足以确立严格的统计显著性，仍待补充更多随机种子与逐项蒸馏组件消融（特征/DFL/分类及无掩膜 CWD 对照），并进一步扩展外部对比基准（如 YOLOv8n/s、P2 变体与 RT-DETR）。其二，当前部署耗时测于桌面级 RTX 4090 的 FP16 纯前向精度，且 P2 高分辨率头使 FLOPs（8.82$\sim$10.60G）高于 YOLO11n（6.37G），在显存带宽受限的嵌入式芯片（如 Jetson Orin 系列）上的实测帧率、功耗、端到端前后处理开销及 INT8 量化仍有待后续补测。\par\vspace{1.5pt}
 
 
 \section{结论}
 
-面向复杂航拍场景下弱小无人机检测精度低、模型参数冗余与高实时部署效率受限等问题，本文提出并验证了轻量化单尺度 P2 检测模型系列 AELI-YOLO，主要结论如下：
+面向复杂航拍场景下弱小无人机检测精度有限、模型参数冗余与实时推理开销较大等问题，本文提出并验证了轻量化单尺度 P2 检测方法 AELI-YOLO，主要结论如下：
 
-\noindent\textbf{1）单尺度 P2 架构重构与规整宽头设计。} 归因审计证实多尺度检测器在 Det\_Fly 测试集上的检出与误检 100\% 源自单一高分辨率有效头。裁撤冗余高层头与自底向上聚合路径、减半 Stage 5 宽度并将输出前移至 P2（160$\times$160）后，AELI-YOLO-CtxCA（3.331M）在第一阶段三种子下取得 93.93$\pm$0.05\% mAP@0.5 与 88.81$\pm$0.31\% <16 px 召回；规整宽头 AELI-YOLO-Base（3.345M）仅含 366 个 ONNX 节点，更利于后续深度剪枝与引擎融合。\par\vspace{1.5pt}
+\noindent\textbf{1）单尺度 P2 架构重构与规整宽头设计。} 归因审计表明多尺度检测器在 Det\_Fly 测试集上的检出与误检全部源自单一高分辨率有效头。裁撤冗余高层头与自底向上聚合路径、减半 Stage 5 宽度并将输出前移至 P2（160$\times$160）后，AELI-YOLO-CtxCA（3.331M）在第一阶段三种子试验中取得 93.93$\pm$0.05\% mAP@0.5 与 88.81$\pm$0.31\% <16 px 召回；规整宽头 AELI-YOLO-Base（3.345M）仅含 366 个 ONNX 节点，更利于后续深度剪枝与引擎融合。\par\vspace{1.5pt}
 
-\noindent\textbf{2）分层保护式物理通道剪枝破解了``参数—算力倒挂''并揭示母体反转规律。} 严格保护浅层边缘与分类分支、对深层及定位分支执行真实张量维度裁剪后，AELI-YOLO 主系在 50 周期微调后全面反超 CtxCA 剪枝系（mAP@0.5:0.95 高 1.22$\sim$1.24 个百分点）。紧凑版 AELI-YOLO-S（1.097M）在双种子下稳定取得 94.92$\pm$0.00\% mAP@0.5 与 60.51$\pm$0.25\% mAP@0.5:0.95。\par\vspace{1.5pt}
+\noindent\textbf{2）分层保护式物理通道剪枝缓解了``参数—算力倒挂''并揭示母体反转现象。} 严格保护浅层边缘与分类分支、对深层及定位分支执行真实张量维度裁剪后，AELI-YOLO 主系在 50 周期微调后优于 CtxCA 剪枝系（mAP@0.5:0.95 高 1.22$\sim$1.24 个百分点），其中紧凑教师模型 AELI-YOLO-S（1.097M）在两次试验中均取得 94.92\% mAP@0.5（mAP@0.5:0.95 均值 60.51$\pm$0.25\%）。\par\vspace{1.5pt}
 
-\noindent\textbf{3）双种子验证的前景光晕掩膜蒸馏与官方 SOTA 全面超越。} 双种子配对验证表明，掩膜蒸馏使超轻旗舰 AELI-YOLO-T (KD)（0.777M，4.36 MB 引擎）全面反超教师母体，达到 94.93$\pm$0.20\% mAP@0.5（单种子最高 95.07\%）、60.94$\pm$0.23\% mAP@0.5:0.95（最高 61.10\%）、91.57$\pm$0.18\% <16 px 召回与 2 065.5 帧/s（相对官方 9.413M YOLO11s 缩减 91.7\% 参数并提速 39.0\%）；极微版 AELI-YOLO-N（0.523M，3.97$\sim$4.12 MB 引擎）达 2 142.0$\sim$2 148.0 帧/s，在参数仅为 YOLO11n / YOLOv10n 约 1/4.3$\sim$1/4.9 的条件下大幅领先精度与 <16 px 召回。\par\vspace{1.5pt}
+\noindent\textbf{3）前景光晕掩膜蒸馏有效兼顾轻量化规模、精度与吞吐。} 经两次独立随机种子（seed=42、43）配对验证，前景光晕掩膜蒸馏使轻量化模型 AELI-YOLO-T（0.777M，4.36 MB 引擎）取得 94.93\% mAP@0.5、60.94\% mAP@0.5:0.95 与 91.57\% <16 px 召回，TensorRT FP16 推理速度达 2 065.5 帧/s（较官方 9.413M YOLO11s 减少 91.7\% 参数并提速 39.0\%）；极轻量化模型 AELI-YOLO-N（0.523M）进一步压缩参数规模并在保持较高检测精度的同时取得更高吞吐率。\par\vspace{1.5pt}
 
-后续工作将重点推进：补齐 seed=44 与逐项蒸馏组件消融、扩展 YOLOv8n/s、P2 专用变体及 RT-DETR 等外部对比基准；在 Jetson Orin 等嵌入式平台上完成 INT8 量化、功耗与包含 NMS 的端到端延迟实测；并探索轻量化多帧时序关联以突破极弱单帧目标的信噪比极限。
+后续工作将重点推进：补充更多随机种子与逐项蒸馏组件消融、扩展 YOLOv8n/s、P2 专用变体及 RT-DETR 等外部对比基准；针对 P2 高分辨率头的计算与访存开销，在 Jetson Orin 等嵌入式平台上完成 INT8 量化、功耗与包含 NMS 的端到端延迟实测；并探索轻量化多帧时序关联以突破极弱单帧目标的信噪比极限。
 
 
 \section*{参考文献}
