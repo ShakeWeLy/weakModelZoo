@@ -1,9 +1,9 @@
 # 训练与补跑实验 TODO 清单（含可直接执行脚本）
 
 > 建立日期：2026-12-22  
+> 更新日期：2026-12-23（**通宵 P0 首轮 `9/9` 已完成并回填至 `AELI-YOLO` 终稿 `v6`！**）  
 > 配套文档：[todo.md](./todo.md)  
-> 目的：汇总所有需要**在服务器补跑 / 导出 / 消融**的实验，明确哪些需要重训、哪些不需要，并提供可直接复制执行的服务器脚本。  
-> **一键通宵入口**：[`run_p0_tonight.sh`](../run_p0_tonight.sh)（已更新 [`baselines/run_external_baselines.py`](../baselines/run_external_baselines.py) 支持真官方 `ultralytics` YOLO + `TRT FP16` 导出 + 断点跳过 + 单项失败不中断 + 晨起汇总表）。
+> **一键通宵入口**：[`run_p0_tonight.sh`](../run_p0_tonight.sh)（已完成：Stage 1 `yolo11s_true / yolo11n_true / yolov10n_true / yolo11n_cls0025` + Stage 2 `seed=43` 五组配对复现；后续可选：`RUN_KD_SEED44=1 RUN_KD_ABLATION=1` 或 `RUN_EXTRA_SOTA=1`）。
 
 ---
 

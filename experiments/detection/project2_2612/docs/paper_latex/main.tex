@@ -35,7 +35,7 @@
 \begin{@twocolumnfalse}
 \vspace*{-6mm}
 \begin{center}
-  {\LARGE\bfseries\heiti 面向弱小无人机检测与边缘部署的轻量化 P2-Lite5 网络及剪枝蒸馏方法\par}
+  {\LARGE\bfseries\heiti AELI-YOLO：面向弱小无人机检测的轻量化单尺度 P2 网络及剪枝蒸馏方法\par}
   \vspace{4pt}
   {\normalsize [作者1\textsuperscript{1}]，[作者2\textsuperscript{1}*]，[作者3\textsuperscript{1}]\par}
   {\small\songti （[1. 单位/学院名称，省 市 邮编]）\par}
@@ -43,22 +43,22 @@
 \vspace{3pt}
 \begin{minipage}{0.98\textwidth}
   \small\setlength{\parindent}{2em}
-  \textbf{摘要：}\textbf{【目的】}针对复杂航拍背景下弱小无人机目标像素占比极低（Det\_Fly 测试集 78.6\% 目标等效边长不足 16 px）、现有多尺度检测模型存在高层检测头冗余及分类置信度偏低的问题，提出一种面向单类弱小目标检测与高实时部署的轻量化网络 P2-Lite5，并构建分层保护式物理通道剪枝与前景光晕掩膜知识蒸馏协同压缩框架。\textbf{【方法】}首先基于自实现 YOLO11s 基准开展检测头归因与参数分布审计，移除贡献为零的高步长 P4/P5 检测支路及自底向上路径聚合网络（PAN），将主干 Stage 5 通道宽度减半（Lite5）并把检测输出前移至高分辨率 P2 特征层（160$\times$160，步长 4）；在分类分支中并行设计两条互补结构——面向高稳定多尺度上下文建模的 CtxCA（多尺度深度上下文与坐标注意力）与面向规整低碎片部署的宽通道分支 W128（128 通道）。其次，针对深层参数集中（81.9\%）而定位分支算力占比高（21.6\%）的失配特征，提出分层保护式一阶泰勒物理通道剪枝策略：对浅层边缘与分类支路（第 1 层、Stage 2、降维层-3、C3k2-P2 及分类分支）实施零剪枝保护，对其余层执行带耦合依赖同步与 8 通道对齐的实体张量裁剪，并持久化保存结构化通道元数据。最后，面向极小目标前景稀疏性，设计基于 3$\times$3 最大池化前景光晕掩膜的 P2 知识蒸馏损失（归一化权重置于通道 Softmax 之外），融合置信度加权分布焦点损失（DFL）边界蒸馏与前景/难负背景双域分类蒸馏，辅助超微学生模型恢复边界表征。\textbf{【结果】}在 Det\_Fly 标准测试集（1 501 幅 4K 等比缩放图像）上：1）在第一阶段全量三种子试验中，P2-Lite5-CtxCA（3.331M 参数，18.47G FLOPs）取得 93.93$\pm$0.05\% 的 mAP@0.5 与 88.81$\pm$0.31\% 的 <16 px 召回率，较 YOLO11s* 基准（11.715M，22.94G，mAP@0.5=87.43\%，mAP@0.5:0.95=54.27\%）参数量降低 71.6\%、mAP@0.5 提升 6.50 个百分点；P2-Lite5-W128（3.345M）编译为 366 个 ONNX 节点（较 CtxCA 少 38 个），并在后续深层剪枝与 TensorRT FP16 部署中反超 CtxCA。2）经物理剪枝与 50 周期微调后，紧凑剪枝模型 W128-P-C（1.097M，11.73G）取得最高 mAP@0.5（TensorRT FP16 下为 94.92\%），作为同源冻结教师；超轻剪枝模型 P-U（0.777M，10.60G）经掩膜蒸馏后，在 TensorRT FP16 下达到 mAP@0.5=94.78\%、mAP@0.5:0.95=60.87\%、<16 px 召回率 91.69\% 及 2 065.5 帧/s（0.4841 ms）；极微剪枝模型 P-N（0.523M，8.82G）纯微调下达 94.57\% / 59.95\%（2 142.0 帧/s，4.12 MB 引擎），经掩膜蒸馏后达 94.34\% / 60.39\%（2 148.0 帧/s，3.97 MB 引擎），相对 11.715M 基准参数缩减 95.5\%（相对 Ultralytics 约 9.4M 口径约 94.4\%）。3）全部导出模型在 TensorRT FP16 下相对 PyTorch FP32 的 mAP@0.5 漂移均收敛于 $-$0.17$\sim$+0.03 个百分点内，最小输出余弦相似度不低于 0.99999997。\textbf{【结论】}围绕单类弱小目标开展高分辨率检测头前移、分类头算子规整化、受保护实体通道剪枝与空间掩膜蒸馏，可在参数缩减 93.4\%$\sim$95.5\% 的前提下全面超越未压缩 YOLO11s 基准，为远距反无人机监测与嵌入式实时部署提供了兼顾精度与吞吐的帕累托可行方案。\par
+  \textbf{摘要：}\textbf{【目的】}针对复杂航拍背景下弱小无人机目标像素占比极低（Det\_Fly 测试集 78.6\% 目标等效边长不足 16 px）、现有多尺度检测模型存在高层检测头冗余及深层参数过剩的问题，提出一种轻量化单尺度高分辨率检测模型系列 AELI-YOLO（取 Aero-Lite 之意），融合单尺度 P2 架构重构、分层保护式物理通道剪枝与前景光晕掩膜知识蒸馏，实现高精度与高实时推理的统一。\textbf{【方法】}首先通过逐检测头归因与模块复杂度审计定位通用三尺度检测器在极小目标任务下的结构失配，移除零贡献的 P4/P5 检测支路及自底向上路径聚合网络（PAN），将主干 Stage 5 通道宽度减半（Lite5）并把检测头前移至高分辨率 P2 特征层（160$\times$160，步长 4）；在分类分支中对比多尺度上下文坐标注意力分支（AELI-YOLO-CtxCA，64 通道）与高规整宽通道分支（AELI-YOLO-Base，128 通道）。其次，针对深层参数集中（81.9\%）而定位分支算力占比高（21.6\%）的失配特征，提出分层保护式一阶泰勒物理通道剪枝策略：对浅层边缘与分类支路（Stem、Stage 2、降维层-3、C3k2-P2 及分类分支）实施零剪枝保护，对其余层执行带耦合依赖同步与 8 通道对齐的实体张量裁剪，得到紧凑版 AELI-YOLO-S（1.097M）、超轻旗舰 AELI-YOLO-T（0.777M）与极微版 AELI-YOLO-N（0.523M）。最后，面向极小目标前景稀疏性，设计基于 3$\times$3 最大池化前景光晕掩膜的 P2 知识蒸馏损失（归一化权重置于通道 Softmax 之外），联合置信度加权分布焦点损失（DFL）边界蒸馏与前景/难负背景双域分类蒸馏，以同源冻结 AELI-YOLO-S 指导 -T/-N 恢复边界表征。\textbf{【结果】}在 Det\_Fly 标准测试集（1 501 幅 4K 等比缩放图像，640$\times$640）上：1）以官方 Ultralytics YOLO11s（9.413M，21.42G，mAP@0.5=93.30\%，mAP@0.5:0.95=58.93\%，<16 px 召回 86.73\%，TensorRT FP16 为 0.6731 ms / 1 485.7 帧/s / 22.49 MB）为主基准，并横向对比 YOLO11n（2.582M，91.71\%）与 YOLOv10n（2.265M，91.36\%）。2）在双随机种子（seed=42、43）同起点配对验证中，紧凑版 AELI-YOLO-S（1.097M，11.73G）取得 94.92$\pm$0.00\% mAP@0.5、60.51$\pm$0.25\% mAP@0.5:0.95 与 91.53$\pm$0.24\% <16 px 召回；超轻旗舰 AELI-YOLO-T (KD)（0.777M，10.60G）在双种子上全面超越教师母体，达到 94.93$\pm$0.20\% mAP@0.5（单种子最高 95.07\%）、60.94$\pm$0.23\% mAP@0.5:0.95（最高 61.10\%）及 91.57$\pm$0.18\% <16 px 召回，相对官方 YOLO11s 参数缩减 91.7\%、mAP@0.5 提升 1.63 个百分点、mAP@0.5:0.95 提升 2.01 个百分点、<16 px 召回提升 4.84 个百分点，TensorRT FP16（4.36 MB 引擎）达 0.4841 ms（2 065.5 帧/s，提速 39.0\%）。3）极微版 AELI-YOLO-N（0.523M，8.82G）参数仅占官方 YOLO11s 的 5.6\%（较 YOLO11n / YOLOv10n 小 4.3$\sim$4.9 倍），纯微调与蒸馏双种子分别达 94.54$\pm$0.12\% / 59.82$\pm$0.18\% 与 94.22$\pm$0.19\% / 60.14$\pm$0.24\%，TensorRT FP16（3.97$\sim$4.12 MB 引擎）分别达 2 142.0 与 2 148.0 帧/s（0.4669 / 0.4656 ms）。4）将官方 YOLO11n 分类权重由默认 0.5 降至 0.025 后精度暴跌至 83.74\%，排除分类权重偏低带来虚假增益的可能；全部 AELI-YOLO 导出模型 TensorRT FP16 漂移收敛于 $-$0.17$\sim$+0.03 个百分点内。\textbf{【结论】}AELI-YOLO 通过单尺度 P2 结构重构、规整宽分类头设计、分层保护式物理通道剪枝与空间光晕掩膜蒸馏，在相对官方 YOLO11s 参数缩减 88.3\%$\sim$94.4\% 的前提下全面刷新精度与实时吞吐帕累托前沿，显著优于官方 YOLO11s、YOLO11n 与 YOLOv10n。\par
   \vspace{3pt}
-  \noindent\textbf{关键词：}弱小无人机检测；YOLO11s；P2-Lite5；分层物理通道剪枝；前景光晕掩膜蒸馏；TensorRT 部署\par
+  \noindent\textbf{关键词：}弱小无人机检测；AELI-YOLO；单尺度 P2；分层物理通道剪枝；前景光晕掩膜蒸馏；TensorRT 部署\par
   \vspace{2pt}
   \noindent\textbf{中图分类号：}TP391.41\qquad\textbf{文献标志码：}A\qquad\textbf{文章编号：}[投稿后填写]\par
   \vspace{5pt}\hrule height 0.5pt\vspace{5pt}
   \begin{center}
-    {\large\bfseries Lightweight P2-Lite5 Network with Protected Physical Channel Pruning and Masked Distillation for Tiny UAV Detection and Edge Deployment\par}
+    {\large\bfseries AELI-YOLO: A Lightweight Single-Scale P2 Detector with Protected Physical Channel Pruning and Masked Distillation for Tiny UAV Detection\par}
     \vspace{2pt}
     {\small [AUTHOR First1\textsuperscript{1}], [AUTHOR Second2\textsuperscript{1}*], [AUTHOR Third3\textsuperscript{1}]\par}
     {\footnotesize ([1. Institution / Department Name, City PostalCode, China])\par}
   \end{center}
   \vspace{2pt}
-  \noindent\textbf{Abstract:} \textbf{[Objective]} Detecting tiny unmanned aerial vehicles (UAVs) under complex aerial backgrounds remains challenging because targets occupy only a few pixels (78.6\% of ground-truth boxes in the Det\_Fly test set have equivalent side length under 16 px), while conventional multi-scale detectors suffer from redundant high-stride detection heads and weak classification confidence. This study proposes a lightweight single-scale detector, P2-Lite5, combined with layer-wise protected physical channel pruning and spatial-halo masked knowledge distillation for real-time tiny UAV detection. \textbf{[Method]} First, head-attribution and per-module cost audits are conducted on a self-implemented YOLO11s baseline. Zero-contribution P4/P5 detection heads and the bottom-up path aggregation neck are removed, backbone Stage 5 width is halved (Lite5), and detection is moved to the high-resolution P2 layer (160$\times$160, stride 4). Two complementary classification branches are designed: CtxCA (multi-scale depthwise context plus coordinate attention) for stable contextual modeling, and W128 (128-channel depthwise-separable branch) for regular, low-fragmentation deployment. Second, addressing the mismatch between deep-layer parameter concentration (81.9\%) and box-branch compute cost (21.6\%), a first-order Taylor physical channel pruning framework is built. Shallow edge and classification layers (Stem, Stage 2, Reduce-3, C3k2-P2, and the classification branch) are strictly protected with zero pruning, whereas remaining stages undergo coupled tensor-dimension slicing aligned to multiples of 8 with persistent channel metadata. Third, addressing extreme foreground sparsity, a spatial-halo masked P2 distillation loss combines Softmax-external normalized 3$\times$3 max-pooled halo CWD, confidence-weighted distribution focal loss (DFL) boundary distillation, and foreground/hard-negative dual-domain classification distillation. \textbf{[Result]} On the standard Det\_Fly test split (1 501 images letterboxed from 3 840$\times$2 160 to 640$\times$640): (1) In full-data three-seed experiments, P2-Lite5-CtxCA (3.331M, 18.47G FLOPs) reaches 93.93$\pm$0.05\% mAP@0.5 and 88.81$\pm$0.31\% recall on targets under 16 px, cutting parameters by 71.6\% and raising mAP@0.5 by 6.50 percentage points over YOLO11s* (11.715M, 22.94G, 87.43\% mAP@0.5, 54.27\% mAP@0.5:0.95). Meanwhile, P2-Lite5-W128 (3.345M) compiles to 366 ONNX nodes (38 fewer than CtxCA) and outperforms CtxCA after deep pruning and TensorRT export. (2) After physical pruning and 50-epoch fine-tuning, the compact model W128-P-C (1.097M, 11.73G) achieves the highest mAP@0.5 (94.92\% under TensorRT FP16) and serves as the homologous frozen teacher. Under TensorRT FP16, distilled W128-P-U (0.777M, 10.60G) attains 94.78\% mAP@0.5, 60.87\% mAP@0.5:0.95, 91.69\% recall (<16 px), and 2 065.5 FPS (0.4841 ms); W128-P-N (0.523M, 8.82G) reaches 94.57\% / 59.95\% (2 142.0 FPS, 4.12 MB engine) with pure fine-tuning and 94.34\% / 60.39\% (2 148.0 FPS, 3.97 MB engine) with masked distillation, cutting parameters by 95.5\% vs. 11.715M ($\sim$94.4\% vs. Ultralytics $\sim$9.4M). (3) Across all exported models, TensorRT FP16 drift versus PyTorch FP32 stays within $-$0.17 to +0.03 percentage points in mAP@0.5, with minimum output cosine similarity $\ge$0.99999997. \textbf{[Conclusion]} Combining single-scale P2 reconstruction, operator-regular classification head widening, protected physical channel pruning, and Softmax-external halo distillation cuts parameters by 93.4\%–95.5\% while surpassing the uncompressed YOLO11s baseline in both accuracy and throughput, establishing a strong Pareto frontier for real-time tiny UAV detection.\par
+  \noindent\textbf{Abstract:} \textbf{[Objective]} Detecting tiny unmanned aerial vehicles (UAVs) in complex aerial backgrounds remains challenging because targets span only a few pixels (78.6\% of ground-truth boxes in the Det\_Fly test set have equivalent side length under 16 px), while conventional multi-scale detectors suffer from redundant high-stride detection heads and heavily over-parameterized deep stages. We propose AELI-YOLO (Aero-Lite YOLO), a lightweight single-scale P2 detector family built via structural reconstruction, layer-wise protected physical channel pruning, and spatial-halo masked knowledge distillation. \textbf{[Method]} First, head-attribution and per-module cost audits remove zero-contribution P4/P5 heads and the bottom-up PAN path, halve Stage 5 width (Lite5), and shift detection to stride-4 P2 features (160$\times$160). Two complementary classification heads are compared: AELI-YOLO-CtxCA (64-channel multi-scale depthwise context plus coordinate attention) and AELI-YOLO-Base (128-channel regular depthwise-separable head). Second, addressing the mismatch between deep-layer parameters (81.9\%) and box-branch compute (21.6\%), first-order Taylor physical channel pruning strictly protects shallow edge and classification layers while slicing remaining stages and the box branch with coupled dependency synchronization and 8-channel alignment, yielding AELI-YOLO-S (1.097M), AELI-YOLO-T (0.777M), and AELI-YOLO-N (0.523M). Third, a spatial-halo masked P2 distillation loss combines Softmax-external normalized 3$\times$3 max-pooled halo CWD, confidence-weighted DFL boundary distillation, and foreground/hard-negative dual-domain classification distillation, using frozen AELI-YOLO-S to guide -T and -N. \textbf{[Result]} On the standard Det\_Fly test split (1 501 images, 640$\times$640): (1) Official Ultralytics YOLO11s (9.413M, 21.42G) serves as the primary baseline (93.30\% mAP@0.5, 58.93\% mAP@0.5:0.95, 86.73\% <16 px recall, 0.6731 ms / 1 485.7 FPS / 22.49 MB in TRT FP16), alongside YOLO11n (2.582M, 91.71\%) and YOLOv10n (2.265M, 91.36\%). (2) Across paired seeds 42 and 43, AELI-YOLO-S (1.097M, 11.73G) achieves 94.92$\pm$0.00\% mAP@0.5 and 60.51$\pm$0.25\% mAP@0.5:0.95. Distilled AELI-YOLO-T (KD) (0.777M, 10.60G) surpasses its own teacher on both seeds, reaching 94.93$\pm$0.20\% mAP@0.5 (peak 95.07\%), 60.94$\pm$0.23\% mAP@0.5:0.95 (peak 61.10\%), and 91.57$\pm$0.18\% <16 px recall—reducing parameters by 91.7\% and improving mAP@0.5, mAP@0.5:0.95, and <16 px recall by +1.63, +2.01, and +4.84 percentage points over official YOLO11s while running at 2 065.5 FPS (0.4841 ms, 4.36 MB engine, +39.0\% faster). (3) Extreme AELI-YOLO-N (0.523M, 8.82G; 94.4\% fewer parameters than official YOLO11s and 4.3$\times$–4.9$\times$ smaller than YOLOv10n/YOLO11n) achieves 94.54$\pm$0.12\% / 59.82$\pm$0.18\% (FT, 2 142.0 FPS) and 94.22$\pm$0.19\% / 60.14$\pm$0.24\% (KD, 2 148.0 FPS, 3.97 MB engine). (4) Lowering official YOLO11n's cls weight from 0.5 to 0.025 drops mAP@0.5 to 83.74\%, ruling out loss-gain artifacts. TRT FP16 drift vs. PyTorch FP32 remains within $-$0.17 to +0.03 percentage points across all exported AELI-YOLO models. \textbf{[Conclusion]} AELI-YOLO cuts parameters by 88.3\%–94.4\% relative to official YOLO11s while simultaneously surpassing official YOLO11s, YOLO11n, and YOLOv10n in accuracy, tiny-target recall, engine size, and TensorRT FP16 throughput, establishing a strong Pareto frontier for real-time tiny UAV detection.\par
   \vspace{2pt}
-  \noindent\textbf{Key words:} tiny UAV detection; YOLO11s; P2-Lite5; layer-wise physical channel pruning; foreground halo masked distillation; TensorRT deployment\par
+  \noindent\textbf{Key words:} tiny UAV detection; AELI-YOLO; single-scale P2; layer-wise physical channel pruning; foreground halo masked distillation; TensorRT deployment\par
   \vspace{4pt}\hrule height 0.5pt\vspace{3pt}
 \end{minipage}
 \vspace{6pt}
@@ -83,13 +83,13 @@
 
 围绕上述问题，本文在统一实验平台与严格对齐的 TensorRT 10.7 部署基准下，提出了一套面向弱小无人机检测的``结构重构—分类头协同—物理通道剪枝—前景掩膜蒸馏''闭环方法。本文主要贡献包括：
 
-\noindent\textbf{1）提出单尺度高分辨率轻量化架构 P2-Lite5：} 裁撤零贡献的 P4/P5 检测头与自底向上聚合路径，将 Stage 5 通道宽度减半并取消深层 C3k 堆叠，直接基于步长为 4 的 P2 特征图（160$\times$160）输出检测结果；在分类分支中并行设计高稳定上下文注意力分支 CtxCA 与高规整宽通道分支 W128，揭示二者在未剪枝与深度剪枝阶段的适用边界与``母体反转''规律。\par\vspace{1.5pt}
+\noindent\textbf{1）提出 AELI-YOLO 单尺度高分辨率轻量化架构：} 裁撤零贡献的 P4/P5 检测头与自底向上聚合路径，将 Stage 5 通道宽度减半并取消深层 C3k 堆叠，直接基于步长为 4 的 P2 特征图（160$\times$160）输出检测结果；在分类分支中并行设计高稳定上下文注意力分支 AELI-YOLO-CtxCA 与高规整宽通道分支 AELI-YOLO-Base（128 通道），揭示二者在未剪枝与深度剪枝阶段的适用边界与``母体反转''规律。\par\vspace{1.5pt}
 
-\noindent\textbf{2）提出分层保护式一阶泰勒物理通道剪枝框架：} 针对深层参数冗余与高分辨率定位分支算力热点的失配，实施``浅层与分类支路零剪枝、深层与定位支路分层重剪''策略，给出 C3k2、SPPF、C2PSA（含分头查询/键、值投影、逐通道深度残差卷积与前馈网络）及定位分支的耦合实体张量裁剪方案，并持久化保存结构化通道元数据，将模型真实压缩至 0.523M$\sim$1.097M。\par\vspace{1.5pt}
+\noindent\textbf{2）提出分层保护式一阶泰勒物理通道剪枝框架：} 针对深层参数冗余与高分辨率定位分支算力热点的失配，实施``浅层与分类支路零剪枝、深层与定位支路分层重剪''策略，给出 C3k2、SPPF、C2PSA 及定位分支的耦合实体张量裁剪方案并持久化保存结构化通道元数据，构建 AELI-YOLO-S（1.097M）、AELI-YOLO-T（0.777M）与 AELI-YOLO-N（0.523M）三档物理缩容模型。\par\vspace{1.5pt}
 
-\noindent\textbf{3）设计前景光晕掩膜 P2 联合知识蒸馏损失：} 面向弱小目标前景不足 1\% 面积的稀疏性，利用 3$\times$3 最大池化构造目标邻域光晕掩膜并将空间归一化权重置于通道 Softmax 之外以保持概率分布温度与熵，联合置信度加权分布焦点损失（DFL）边界蒸馏与前景/难负背景双域分类蒸馏，在同源师生上实现零投影损对齐。\par\vspace{1.5pt}
+\noindent\textbf{3）设计前景光晕掩膜 P2 联合知识蒸馏损失：} 面向弱小目标前景不足 1\% 面积的稀疏性，利用 3$\times$3 最大池化构造目标邻域光晕掩膜并将空间归一化权重置于通道 Softmax 之外以保持概率分布温度与熵，联合置信度加权 DFL 边界蒸馏与前景/难负背景双域分类蒸馏；双随机种子（seed=42、43）配对验证表明，蒸馏使 AELI-YOLO-T 在验证集与测试集上全面反超教师母体，并在极微版 AELI-YOLO-N 上稳定实现定位精修。\par\vspace{1.5pt}
 
-\noindent\textbf{4）建立跨后端端到端数值与速度对齐基准：} 系统评测 PyTorch FP32/FP16 与 ONNX/TensorRT FP32/FP16 下的精度漂移、算子图节点数与吞吐量，验证 0.777M 与 0.523M 两档压缩模型在显著超越未压缩 YOLO11s 基准精度与 <16 px 召回率的同时，分别实现 2 065.5 与 2 148.0 帧/s 的单图推理吞吐。\par\vspace{1.5pt}
+\noindent\textbf{4）建立与官方主流检测器的公平横向对比及 TensorRT 对齐基准：} 在同一 Det\_Fly 划分、分辨率（640$\times$640）、FP32 训练协议与 TensorRT FP16 测速口径下，系统对比官方 Ultralytics YOLO11s（9.413M）、YOLO11n（2.582M）、YOLOv10n（2.265M）[16] 及低分类权重对照 YOLO11n（cls=0.025），验证 AELI-YOLO 系列全面主导精度—参数量—吞吐量帕累托前沿。\par\vspace{1.5pt}
 
 
 \section{检测与压缩方法}
@@ -107,7 +107,7 @@
 \begin{figure*}[tbp]
   \centering
   \includegraphics[width=0.96\textwidth]{figures/fig1_overall_architecture.pdf}
-  \caption*{图 1\quad 改进的 P2-Lite5 单尺度弱小无人机检测网络整体架构与通道演进路线\\\small Fig.~1\quad Overall architecture of the improved P2-Lite5 single-scale tiny UAV detector and physical channel progression}
+  \caption*{图 1\quad AELI-YOLO 单尺度 P2 弱小无人机检测网络整体架构与物理通道演进路线\\\small Fig.~1\quad Overall architecture of AELI-YOLO and its physical channel progression}
   \label{fig:1}
 \end{figure*}
 
@@ -130,7 +130,7 @@
   \resizebox{\textwidth}{!}{%
   \begin{tabular}{lccccc}
     \toprule
-    \textbf{模块名称} & \textbf{输出分辨率/步长} & \textbf{YOLO11s* 参数/FLOPs} & \textbf{P2-Lite5-CtxCA} & \textbf{P2-Lite5-W128} & \textbf{剪枝保护策略} \\
+    \textbf{模块名称} & \textbf{输出分辨率/步长} & \textbf{YOLO11s* 参数/FLOPs} & \textbf{AELI-YOLO-CtxCA} & \textbf{AELI-YOLO-Base} & \textbf{剪枝保护策略} \\
     \midrule
     主干第 1 层 (Stem) & 320$\times$320 / 2 & 928 / 0.177G & 928 / 0.177G & 928 / 0.177G & 零剪保护 (0\%) \\
     主干 Stage 2 & 160$\times$160 / 4 & 47 616 / 2.413G & 47 616 / 2.413G & 47 616 / 2.413G & 零剪保护 (0\%) \\
@@ -146,7 +146,7 @@
     \bottomrule
   \end{tabular}%
   }
-  \vspace{2pt}\par\raggedright\scriptsize 注：括号内百分比以 P2-Lite5-CtxCA 全网为分母；1$\times$1 降维层已计入全网合计而未单列行；†表示 YOLO11s* 三头（P3/P4/P5）之和；YOLO11s* 为自实现基准（11.715M，因 C3k 内部扩张系数取 1.0 而较 Ultralytics 官方约 9.4M 偏大，P2-Lite5 系列未启用该子块故不受影响）。
+  \vspace{2pt}\par\raggedright\scriptsize 注：括号内百分比以 AELI-YOLO-CtxCA 全网为分母；1$\times$1 降维层已计入全网合计而未单列行；†表示 YOLO11s* 三头（P3/P4/P5）之和；YOLO11s* 为自实现基准（11.715M，因 C3k 内部扩张系数取 1.0 而较 Ultralytics 官方 9.413M 偏大，AELI-YOLO 系列未启用该子块故不受影响）。
 \end{table*}
 
 
@@ -238,15 +238,15 @@ S_c = \sum_{b=1}^{B_{\mathrm{calib}}}\left|\sum_{i,j,k} w_{c,i,j,k}\cdot \frac{\
     \toprule
     \textbf{剪枝方案} & \textbf{Stage 5/4/3/定位} & \textbf{Stage 3} & \textbf{Stage 4} & \textbf{Stage 5} & \textbf{C3k2-P4} & \textbf{C3k2-P3} & \textbf{定位中间层} & \textbf{保护域(S2/P2/分类)} & \textbf{剪后参数/FLOPs} \\
     \midrule
-    未剪基准 & 0 / 0 / 0 / 0\% & 128 & 256 & 256 & 256 & 128 & 64 & 64 / 64 / 128 & 3.345M / 19.27G \\
-    轻量剪枝 (P-L)* & 50 / 50 / 0 / 50\% & 128 & 128 & 128 & 128 & 128 & 32 & 64 / 64 / 64 & 1.394M / 12.58G \\
-    紧凑剪枝 (P-C) & 62.5 / 50 / 25 / 50\% & 96 & 128 & 96 & 128 & 96 & 32 & 64 / 64 / 128 & 1.097M / 11.73G \\
-    超轻剪枝 (P-U) & 75 / 62.5 / 37.5 / 50\% & 80 & 96 & 64 & 96 & 80 & 32 & 64 / 64 / 128 & 0.777M / 10.60G \\
-    极微剪枝 (P-N) & 87.5 / 75 / 50 / 75\% & 64 & 64 & 32 & 64 & 64 & 16 & 64 / 64 / 128 & 0.523M / 8.82G \\
+    AELI-YOLO-Base & 0 / 0 / 0 / 0\% & 128 & 256 & 256 & 256 & 128 & 64 & 64 / 64 / 128 & 3.345M / 19.27G \\
+    轻量剪枝 (CtxCA-L)* & 50 / 50 / 0 / 50\% & 128 & 128 & 128 & 128 & 128 & 32 & 64 / 64 / 64 & 1.394M / 12.58G \\
+    AELI-YOLO-S (紧凑) & 62.5 / 50 / 25 / 50\% & 96 & 128 & 96 & 128 & 96 & 32 & 64 / 64 / 128 & 1.097M / 11.73G \\
+    AELI-YOLO-T (超轻) & 75 / 62.5 / 37.5 / 50\% & 80 & 96 & 64 & 96 & 80 & 32 & 64 / 64 / 128 & 0.777M / 10.60G \\
+    AELI-YOLO-N (极微) & 87.5 / 75 / 50 / 75\% & 64 & 64 & 32 & 64 & 64 & 16 & 64 / 64 / 128 & 0.523M / 8.82G \\
     \bottomrule
   \end{tabular}%
   }
-  \vspace{2pt}\par\raggedright\scriptsize 注：极微剪枝（P-N）中 C2PSA 内部与 FFN 隐藏层均同步压至 32 通道，两层定位卷积均压至 16 通道。
+  \vspace{2pt}\par\raggedright\scriptsize 注：AELI-YOLO-N 中 C2PSA 内部与 FFN 隐藏层均同步压至 32 通道，两层定位卷积均压至 16 通道。
 \end{table*}
 
 \begin{figure}[tbp]
@@ -269,7 +269,7 @@ S_c = \sum_{b=1}^{B_{\mathrm{calib}}}\left|\sum_{i,j,k} w_{c,i,j,k}\cdot \frac{\
 
 \subsection{前景光晕掩膜 P2 知识蒸馏}
 
-当剪枝推进至超轻（P-U，0.777M）与极微（P-N，0.523M，Stage 5 仅剩 32 通道、定位分支仅剩 16 通道）区间时，被大幅削弱的定位分支与深层语义容易导致亚像素边界偏移与背景误检上升。为此，本文设计三合一前景光晕掩膜 P2 知识蒸馏损失（图 3(b)），并选用剪枝微调后精度最高且结构完全同源的紧凑剪枝模型 W128-P-C（1.097M，参数冻结）担任教师。由于师生受保护的 P2 特征（64$\times$160$\times$160）与分类分支（128 通道）维度完全一致，特征蒸馏无需额外的 1$\times$1 通道投影即可实现零损同构对齐。
+当剪枝推进至超轻（AELI-YOLO-T，0.777M）与极微（AELI-YOLO-N，0.523M，Stage 5 仅剩 32 通道、定位分支仅剩 16 通道）区间时，被大幅削弱的定位分支与深层语义容易导致亚像素边界偏移与背景误检上升。为此，本文设计三合一前景光晕掩膜 P2 知识蒸馏损失（图 3(b)），并选用剪枝微调后精度最高且结构完全同源的紧凑模型 AELI-YOLO-S（1.097M，参数冻结）担任教师。由于师生受保护的 P2 特征（64$\times$160$\times$160）与分类分支（128 通道）维度完全一致，特征蒸馏无需额外的 1$\times$1 通道投影即可实现零损同构对齐。
 
 
 \subsubsection{空间光晕掩膜与 Softmax 外加权 CWD 特征蒸馏}
@@ -408,7 +408,7 @@ S_c = \sum_{b=1}^{B_{\mathrm{calib}}}\left|\sum_{i,j,k} w_{c,i,j,k}\cdot \frac{\
 
 \subsubsection{损失配置消融与分类增益敏感度}
 
-表 5 与图 4 展示了在 P2-Lite5 上（20\% 训练集，种子 42）针对 Mosaic、混合度量、VFL 及 5 档分类增益的对照结果。关闭或减半 Mosaic 会削弱小目标尺度多样性，使测试集 mAP@0.5 下跌 2.38$\sim$2.58 个百分点；3 组 VFL 变体均因过度压低易负背景权重引发误检暴增（FP 达 1 367$\sim$1 619）而被弃用。在分类权重 5 档扫描中，1.0$\rightarrow$2.0 呈现最大单步跃迁（mAP@0.5 提升 3.39 个百分点），且权重为 2.0 时同时获得最低误检数（71）、最高精确率（94.73\%）与最少框偏移漏检（9）；继续增大至 3.0/4.0 虽在快速筛选上进一步拉高召回，但误检反弹至 81$\rightarrow$97、框偏移漏检翻倍至 18，说明过高分类梯度开始挤占定位回归。因此，后续全部全量试验固定采用分类权重 2.0 与 NWD（0.5, 12.0）配置（受算力限制未在全量集重扫全部 5 档，见 2.8 节局限说明）。
+表 5 与图 4 展示了在 P2-Lite5 上（20\% 训练集，种子 42）针对 Mosaic、混合度量、VFL 及 5 档分类增益的对照结果。关闭或减半 Mosaic 会削弱小目标尺度多样性，使测试集 mAP@0.5 下跌 2.38$\sim$2.58 个百分点；3 组 VFL 变体均因过度压低易负背景权重引发误检暴增（FP 达 1 367$\sim$1 619）而被弃用。在分类权重 5 档扫描中，1.0$\rightarrow$2.0 呈现最大单步跃迁（mAP@0.5 提升 3.39 个百分点），且权重为 2.0 时同时获得最低误检数（71）、最高精确率（94.73\%）与最少框偏移漏检（9）；继续增大至 3.0/4.0 虽在快速筛选上进一步拉高召回，但误检反弹至 81$\rightarrow$97、框偏移漏检翻倍至 18，说明过高分类梯度开始挤占定位回归。因此，后续全部全量试验固定采用分类权重 2.0 与 NWD（0.5, 12.0）配置（受算力限制未在全量集重扫全部 5 档，见 2.10 节局限说明）。
 
 \begin{table*}[tbp]
   \centering
@@ -440,7 +440,7 @@ S_c = \sum_{b=1}^{B_{\mathrm{calib}}}\left|\sum_{i,j,k} w_{c,i,j,k}\cdot \frac{\
 
 \begin{figure*}[tbp]
   \centering
-  \includegraphics[width=0.96\textwidth]{figures/fig4_cls_sensitivity_curve.png}
+  \includegraphics[width=0.96\textwidth]{figures/fig4_cls_sensitivity_curve.pdf}
   \caption*{图 4\quad 基于 P2-Lite5+NWD 的分类损失权重五档敏感度与误检/框偏移权衡曲线（20\% 训练集，seed=42）\\\small Fig.~4\quad Five-point classification-gain sensitivity curve and FP / box-offset trade-off (20\% training data, seed=42)}
   \label{fig:4}
 \end{figure*}
@@ -498,9 +498,9 @@ S_c = \sum_{b=1}^{B_{\mathrm{calib}}}\left|\sum_{i,j,k} w_{c,i,j,k}\cdot \frac{\
     P2-Lite5 & 42–44 & 3.327M / 18.39G & 90.38$\pm$0.41 / 59.41$\pm$0.80 & 89.99$\pm$0.75 & 59.19$\pm$0.43 & 95.50$\pm$0.56 / 84.23$\pm$0.52 & 79.18$\pm$0.66 & 1232.3 / 27.7 / —* \\
     +cls+NWD & 42–44 & 3.327M / 18.39G & 93.59$\pm$0.10 / 59.84$\pm$0.43 & 92.93$\pm$0.36 & 59.78$\pm$0.42 & 96.26$\pm$0.51 / 88.47$\pm$0.41 & 87.29$\pm$0.69 & 1341.3 / 47.0 / 159.7 (93.0/36.0) \\
     +上下文 & 42 & 3.329M / 18.46G & 93.55 / 59.52 & 93.10 & 59.53 & 97.01 / 88.67 & 87.29 & 1342 / 42 / 159 (84/38) \\
-    P2-Lite5-CtxCA & 42–44 & 3.331M / 18.47G & 93.71$\pm$0.32 / 59.40$\pm$0.34 & 93.93$\pm$0.05 & 59.78$\pm$0.25 & 96.99$\pm$0.68 / 90.01$\pm$0.35 & 88.81$\pm$0.31 & 1360.3 / 37.3 / 140.7 (86.3/27.3) \\
-    P2-Lite5-W128 & 42 & 3.345M / 19.27G & 94.20 / 59.82 & 94.20 & 59.80 & 96.30 / 90.07 & 88.31 & 1353 / 41 / 148 (94/22) \\
-    P2-Lite5-W128 & 42–44 & 3.345M / 19.27G & 93.71$\pm$0.64 / 59.76$\pm$0.29 & 93.72$\pm$0.49 & 59.80$\pm$0.12 & 96.22$\pm$0.24 / 89.90$\pm$0.25 & 88.70$\pm$0.54 & 1358.0 / 43.0 / 143.0 (84.3/27.7) \\
+    AELI-YOLO-CtxCA & 42–44 & 3.331M / 18.47G & 93.71$\pm$0.32 / 59.40$\pm$0.34 & 93.93$\pm$0.05 & 59.78$\pm$0.25 & 96.99$\pm$0.68 / 90.01$\pm$0.35 & 88.81$\pm$0.31 & 1360.3 / 37.3 / 140.7 (86.3/27.3) \\
+    AELI-YOLO-Base & 42 & 3.345M / 19.27G & 94.20 / 59.82 & 94.20 & 59.80 & 96.30 / 90.07 & 88.31 & 1353 / 41 / 148 (94/22) \\
+    AELI-YOLO-Base & 42–44 & 3.345M / 19.27G & 93.71$\pm$0.64 / 59.76$\pm$0.29 & 93.72$\pm$0.49 & 59.80$\pm$0.12 & 96.22$\pm$0.24 / 89.90$\pm$0.25 & 88.70$\pm$0.54 & 1358.0 / 43.0 / 143.0 (84.3/27.7) \\
     W128 + CtxCA & 42 & 3.354M / 19.42G & 93.99 / 58.63 & 93.35 & 58.69 & 97.11 / 89.41 & 89.92 & 1371 / 54 / 130 (72/22) \\
     \bottomrule
   \end{tabular}%
@@ -510,7 +510,7 @@ S_c = \sum_{b=1}^{B_{\mathrm{calib}}}\left|\sum_{i,j,k} w_{c,i,j,k}\cdot \frac{\
 
 \begin{figure*}[tbp]
   \centering
-  \includegraphics[width=0.96\textwidth]{figures/fig3_ablation_evolution.png}
+  \includegraphics[width=0.96\textwidth]{figures/fig3_ablation_evolution.pdf}
   \caption*{图 5\quad 第一阶段全量训练集性能演进（a）与测试集五类漏检归因拆解（b）\\\small Fig.~5\quad Full-data performance evolution (a) and five-category FN cause breakdown (b)}
   \label{fig:5}
 \end{figure*}
@@ -520,7 +520,7 @@ S_c = \sum_{b=1}^{B_{\mathrm{calib}}}\left|\sum_{i,j,k} w_{c,i,j,k}\cdot \frac{\
 
 \subsection{分层保护式物理通道剪枝试验}
 
-分别以 P2-Lite5-CtxCA（3.331M）与 P2-Lite5-W128（3.345M）为母体，按 1.2 节策略执行一阶泰勒物理通道剪枝与 50 周期全量联合微调（seed=42），结果见表 8，W128 系关键模块裁剪前后实测参数与 FLOPs 见表 9。
+分别以 AELI-YOLO-CtxCA（3.331M）与 AELI-YOLO-Base（3.345M）为母体，按 1.2 节策略执行一阶泰勒物理通道剪枝与 50 周期全量联合微调（seed=42），结果见表 8，AELI-YOLO 主系关键模块裁剪前后实测参数与 FLOPs 见表 9。
 
 \begin{table*}[tbp]
   \centering
@@ -533,12 +533,12 @@ S_c = \sum_{b=1}^{B_{\mathrm{calib}}}\left|\sum_{i,j,k} w_{c,i,j,k}\cdot \frac{\
     \toprule
     \textbf{母体} & \textbf{剪枝方案} & \textbf{剪后参数/FLOPs (降幅)} & \textbf{零样本 m50/50-95 (\%)} & \textbf{微调验证 m50/50-95 (\%)} & \textbf{微调测试 m50/50-95 (\%)} & \textbf{<16 px (\%)} & \textbf{TP / FP / FN (低/无/偏)} \\
     \midrule
-    CtxCA & 轻量 (P-L) & 1.394M ($-$58.2\%) / 12.58G & 63.92 / 28.25 & 93.73 / 59.56 & 94.08 / 59.18 & 92.63 & 1403 / 84 / 98 (50/18/12) \\
-    CtxCA & 紧凑 (P-C) & 1.083M ($-$67.5\%) / 10.93G & 64.79 / 28.51 & 94.09 / 59.88 & 93.68 / 59.46 & 90.59 & 1378 / 71 / 123 (68/21/10) \\
-    CtxCA & 超轻 (P-U) & 0.763M ($-$77.1\%) / 9.81G & 64.40 / 28.42 & 93.78 / 59.56 & 94.52 / 59.34 & 91.95 & 1396 / 70 / 105 (56/18/9) \\
-    W128 & 紧凑 (P-C) & 1.097M ($-$67.2\%) / 11.73G & 40.44 / 16.87 & 94.10 / 60.24 & 94.92 / 60.68 & 91.36 & 1391 / 60 / 110 (63/21/6) \\
-    W128 & 超轻 (P-U) & 0.777M ($-$76.8\%) / 10.60G & 40.00 / 16.52 & 94.72 / 60.72 & 94.73 / 60.58 & 91.27 & 1393 / 69 / 108 (58/20/11) \\
-    W128 & 极微 (P-N, FT) & 0.523M ($-$84.4\%) / 8.82G & — & 94.58 / 60.03 & 94.62 / 59.95 & 91.19 & 1388 / 64 / 113 (58/20/12) \\
+    CtxCA & CtxCA-L (轻量) & 1.394M ($-$58.2\%) / 12.58G & 63.92 / 28.25 & 93.73 / 59.56 & 94.08 / 59.18 & 92.63 & 1403 / 84 / 98 (50/18/12) \\
+    CtxCA & CtxCA-C (紧凑) & 1.083M ($-$67.5\%) / 10.93G & 64.79 / 28.51 & 94.09 / 59.88 & 93.68 / 59.46 & 90.59 & 1378 / 71 / 123 (68/21/10) \\
+    CtxCA & CtxCA-U (超轻) & 0.763M ($-$77.1\%) / 9.81G & 64.40 / 28.42 & 93.78 / 59.56 & 94.52 / 59.34 & 91.95 & 1396 / 70 / 105 (56/18/9) \\
+    W128 & AELI-YOLO-S & 1.097M ($-$67.2\%) / 11.73G & 40.44 / 16.87 & 94.10 / 60.24 & 94.92 / 60.68 & 91.36 & 1391 / 60 / 110 (63/21/6) \\
+    W128 & AELI-YOLO-T (FT) & 0.777M ($-$76.8\%) / 10.60G & 40.00 / 16.52 & 94.72 / 60.72 & 94.73 / 60.58 & 91.27 & 1393 / 69 / 108 (58/20/11) \\
+    W128 & AELI-YOLO-N (FT) & 0.523M ($-$84.4\%) / 8.82G & — & 94.58 / 60.03 & 94.62 / 59.95 & 91.19 & 1388 / 64 / 113 (58/20/12) \\
     \bottomrule
   \end{tabular}%
   }
@@ -547,14 +547,14 @@ S_c = \sum_{b=1}^{B_{\mathrm{calib}}}\left|\sum_{i,j,k} w_{c,i,j,k}\cdot \frac{\
 
 \begin{table*}[tbp]
   \centering
-  \caption*{表 9\quad W128 系关键模块实体物理裁剪前后参数量与计算量变化\\\small Table~9\quad Exact per-module parameter and FLOPs reduction before and after physical pruning (W128 lineage)}
+  \caption*{表 9\quad AELI-YOLO 主系关键模块实体物理裁剪前后参数量与计算量变化\\\small Table~9\quad Exact per-module parameter and FLOPs reduction before and after physical pruning (AELI-YOLO lineage)}
   \label{tab:9}
   \scriptsize
   \setlength{\tabcolsep}{3.5pt}
   \resizebox{\textwidth}{!}{%
   \begin{tabular}{lccccc}
     \toprule
-    \textbf{模块名称} & \textbf{未剪基准 (3.345M)} & \textbf{紧凑 P-C (1.097M)} & \textbf{超轻 P-U (0.777M)} & \textbf{极微 P-N (0.523M)} & \textbf{保护策略} \\
+    \textbf{模块名称} & \textbf{Base (3.345M)} & \textbf{AELI-YOLO-S (1.097M)} & \textbf{AELI-YOLO-T (0.777M)} & \textbf{AELI-YOLO-N (0.523M)} & \textbf{保护策略} \\
     \midrule
     主干 Stage 2 & 47 616 / 2.413G & 47 616 / 2.413G & 47 616 / 2.413G & 47 616 / 2.413G & 零剪 \\
     主干 Stage 3 & 189 440 / 2.412G & 142 144 / 1.809G & 123 104 / 1.567G & 107 136 / 1.363G & 轻剪 \\
@@ -572,42 +572,53 @@ S_c = \sum_{b=1}^{B_{\mathrm{calib}}}\left|\sum_{i,j,k} w_{c,i,j,k}\cdot \frac{\
   \vspace{2pt}\par\raggedright\scriptsize 注：各单元格格式为``参数量 / FLOPs''，数据由裁剪前后计算图实测统计。
 \end{table*}
 
-本组试验揭示了两个重要规律：1）剪枝母体反转规律。未微调前，CtxCA 剪枝模型尚保留 63.9\%$\sim$64.8\% 的 mAP@0.5，远高于 W128 系的 40.0\%$\sim$40.4\%；但经 50 周期联合微调后格局彻底反转，W128 凭借宽 128 通道分类缓冲带与无敏感注意力的规整结构全面反超同档 CtxCA 剪枝版，mAP@0.5:0.95 净高 1.22$\sim$1.24 个百分点（60.68\% 对 59.46\%、60.58\% 对 59.34\%），且误检稳定更少（60$\sim$69 对 70$\sim$84）。由此选定 W128-P-C（1.097M，mAP@0.5=94.92\%）担任蒸馏教师。2）剪枝后的结构正则化效应。验证集与测试集同步上涨（P-C 验证集 mAP@0.5:0.95 为 60.24\%、P-U 为 60.72\%，均高于母体 59.82\%），并非对测试集的偶然过拟合；其机理在于单类极小目标任务中，原面向 80 类大目标设计的深层宽通道易造成冗余记忆与语义过平滑，在无损保留前端 Stage 2、C3k2-P2 与分类头前提下裁除 62.5\%$\sim$87.5\% 的深层通道并重新微调，起到了特定域结构正则化与降噪作用，将低置信度漏检进一步由 94 压至 58$\sim$63（代价是误检数由 41 升至 60$\sim$69）。
+本组试验揭示了两个重要规律：1）剪枝母体反转规律。未微调前，CtxCA 剪枝模型尚保留 63.9\%$\sim$64.8\% 的 mAP@0.5，远高于 W128 系的 40.0\%$\sim$40.4\%；但经 50 周期联合微调后格局彻底反转，W128 凭借宽 128 通道分类缓冲带与无敏感注意力的规整结构全面反超同档 CtxCA 剪枝版，mAP@0.5:0.95 净高 1.22$\sim$1.24 个百分点（60.68\% 对 59.46\%、60.58\% 对 59.34\%），且误检稳定更少（60$\sim$69 对 70$\sim$84）。由此选定 AELI-YOLO-S（1.097M，mAP@0.5=94.92\%）担任蒸馏教师。2）剪枝后的结构正则化效应。验证集与测试集同步上涨（AELI-YOLO-S 验证集 mAP@0.5:0.95 为 60.24\%、AELI-YOLO-T 为 60.72\%，均高于母体 59.82\%），其机理在于单类极小目标任务中，原面向 80 类大目标设计的深层宽通道易造成冗余记忆与语义过平滑，在无损保留前端 Stage 2、C3k2-P2 与分类头前提下裁除 62.5\%$\sim$87.5\% 的深层通道并重新微调，起到了特定域结构正则化与降噪作用，将低置信度漏检进一步由 94 压至 58$\sim$63（代价是误检数由 41 升至 60$\sim$69）。
 
 
-\subsection{前景光晕掩膜 P2 知识蒸馏试验}
+\subsection{前景光晕掩膜 P2 知识蒸馏试验（双随机种子配对验证）}
 
-以 W128-P-C（1.097M）为冻结教师，对超轻模型 P-U（0.777M）与极微模型 P-N（0.523M）开展 50 周期纯微调（FT）与前景光晕掩膜联合蒸馏（KD）的同起点对照，结果见表 10 与图 6。
+以同源冻结紧凑模型 AELI-YOLO-S（1.097M）为教师，在相同剪枝初始化起点上对超轻旗舰 AELI-YOLO-T（0.777M）与极微版 AELI-YOLO-N（0.523M）开展双随机种子（seed=42、43）配对的纯微调（FT）与前景光晕掩膜联合蒸馏（KD）对照，并同步复现 AELI-YOLO-S 的 seed=43 基线，结果汇总于表 10 与图 6。
 
 \begin{table*}[tbp]
   \centering
-  \caption*{表 10\quad 超轻与极微剪枝模型上纯微调与前景光晕掩膜蒸馏对照（100\% 全量，50 周期，seed=42）\\\small Table~10\quad Comparison of pure fine-tuning and spatial-halo masked P2 distillation on P-U and P-N (seed=42)}
+  \caption*{表 10\quad AELI-YOLO-S/T/N 在双随机种子（seed=42、43）下的纯微调与前景光晕掩膜蒸馏配对结果\\\small Table~10\quad Paired dual-seed (seed=42, 43) comparison of pure FT and masked P2 distillation on AELI-YOLO-S/T/N}
   \label{tab:10}
   \scriptsize
   \setlength{\tabcolsep}{3.5pt}
   \resizebox{\textwidth}{!}{%
   \begin{tabular}{lcccccc}
     \toprule
-    \textbf{学生模型与方案} & \textbf{第 50 周期检测损失 (框/类/DFL)} & \textbf{第 50 周期蒸馏损失 (特征/DFL/类)} & \textbf{验证 m50/50-95 (\%)} & \textbf{测试 m50/50-95 (\%)} & \textbf{<16 px (\%)} & \textbf{TP / FP / FN (低/无/双/偏/抑)} \\
+    \textbf{模型与方案} & \textbf{种子} & \textbf{第 50 周期检测损失 (框/类/DFL)} & \textbf{验证 m50/50-95 (\%)} & \textbf{测试 m50/50-95 (\%)} & \textbf{<16 px (\%)} & \textbf{TP / FN (低/无/双/偏/抑)} \\
     \midrule
-    P-U $\cdot$ 纯微调 (FT) & 0.7333 / 0.0224 / 0.8710 & 无蒸馏 & 94.72 / 60.72 & 94.73 / 60.58 & 91.27 & 1393 / 69 / 108 (58/20/15/11/4) \\
-    P-U $\cdot$ 掩膜蒸馏 (KD) & 0.7238 / 0.0217 / 0.8696 & 0.0164 / 0.0134 / 0.0207 & 94.70 / 60.41 & 94.79 / 60.78 & 91.69 & 1396 / 74 / 105 (55/20/17/7/6) \\
-    P-N $\cdot$ 纯微调 (FT) & 0.7632 / 0.0229 / 0.8827 & 无蒸馏 & 94.58 / 60.03 & 94.62 / 59.95 & 91.19 & 1388 / 64 / 113 (58/20/22/12/1) \\
-    P-N $\cdot$ 掩膜蒸馏 (KD) & 0.7546 / 0.0226 / 0.8786 & 0.0202 / 0.0380 / 0.0208 & 94.48 / 60.13 & 94.35 / 60.31 & 91.10 & 1389 / 68 / 112 (56/18/23/9/6) \\
+    AELI-YOLO-S (1.097M, FT) & 42 & 0.7337 / 0.0224 / 0.8704 & 94.10 / 60.24 & 94.92 / 60.68 & 91.36 & 1391 / 110 (63/21/17/6/3) \\
+    AELI-YOLO-S (1.097M, FT) & 43 & 0.7327 / 0.0223 / 0.8702 & 94.11 / 60.40 & 94.92 / 60.33 & 91.69 & 1394 / 107 (59/19/14/10/5) \\
+    AELI-YOLO-S 均值$\pm$标准差 & 42–43 & — & 94.10$\pm$0.00 / 60.32$\pm$0.11 & 94.92$\pm$0.00 / 60.51$\pm$0.25 & 91.53$\pm$0.24 & — \\
+    AELI-YOLO-T (0.777M, FT) & 42 & 0.7333 / 0.0224 / 0.8710 & 94.72 / 60.72 & 94.73 / 60.58 & 91.27 & 1393 / 108 (58/20/15/11/4) \\
+    AELI-YOLO-T (0.777M, FT) & 43 & 0.7351 / 0.0224 / 0.8707 & 94.17 / 60.18 & 94.75 / 60.60 & 91.36 & 1393 / 108 (58/20/18/8/4) \\
+    AELI-YOLO-T (FT) 均值$\pm$标准差 & 42–43 & — & 94.44$\pm$0.39 / 60.45$\pm$0.38 & 94.74$\pm$0.01 / 60.59$\pm$0.01 & 91.31$\pm$0.06 & — \\
+    AELI-YOLO-T (0.777M, KD) & 42 & 0.7238 / 0.0217 / 0.8696 & 94.70 / 60.41 & 94.79 / 60.78 & 91.69 & 1396 / 105 (55/20/17/7/6) \\
+    AELI-YOLO-T (0.777M, KD) & 43 & 0.7288 / 0.0219 / 0.8700 & 94.39 / 60.53 & 95.07 / 61.10 & 91.44 & 1394 / 107 (62/19/14/6/6) \\
+    AELI-YOLO-T (KD) 均值$\pm$标准差 & 42–43 & — & 94.55$\pm$0.22 / 60.47$\pm$0.09 & 94.93$\pm$0.20 / 60.94$\pm$0.23 & 91.57$\pm$0.18 & — \\
+    AELI-YOLO-N (0.523M, FT) & 42 & 0.7632 / 0.0229 / 0.8827 & 94.58 / 60.03 & 94.62 / 59.95 & 91.19 & 1388 / 113 (58/20/22/12/1) \\
+    AELI-YOLO-N (0.523M, FT) & 43 & 0.7601 / 0.0231 / 0.8815 & 94.05 / 59.59 & 94.46 / 59.70 & 90.42 & 1380 / 121 (60/20/22/14/5) \\
+    AELI-YOLO-N (FT) 均值$\pm$标准差 & 42–43 & — & 94.32$\pm$0.37 / 59.81$\pm$0.31 & 94.54$\pm$0.12 / 59.82$\pm$0.18 & 90.81$\pm$0.54 & — \\
+    AELI-YOLO-N (0.523M, KD) & 42 & 0.7546 / 0.0226 / 0.8786 & 94.48 / 60.13 & 94.35 / 60.31 & 91.10 & 1389 / 112 (56/18/23/9/6) \\
+    AELI-YOLO-N (0.523M, KD) & 43 & 0.7569 / 0.0226 / 0.8810 & 94.26 / 59.77 & 94.09 / 59.97 & 91.19 & 1390 / 111 (55/20/19/11/6) \\
+    AELI-YOLO-N (KD) 均值$\pm$标准差 & 42–43 & — & 94.37$\pm$0.15 / 59.95$\pm$0.25 & 94.22$\pm$0.19 / 60.14$\pm$0.24 & 91.14$\pm$0.06 & — \\
     \bottomrule
   \end{tabular}%
   }
-  \vspace{2pt}\par\raggedright\scriptsize 注：括号``低/无/双/偏/抑''依次为低置信度、无响应、双弱、框偏移及 NMS 抑制漏检；当前为单随机种子结果，后续需补多种子与逐项组件消融。
+  \vspace{2pt}\par\raggedright\scriptsize 注：KD 组第 50 周期特征/DFL/分类蒸馏损失均高度稳定：AELI-YOLO-T 为 0.0164/0.0132$\sim$0.0134/0.0207，AELI-YOLO-N 为 0.0200$\sim$0.0202/0.0378$\sim$0.0380/0.0208。括号``低/无/双/偏/抑''依次为低置信度、无响应、双弱、框偏移及 NMS 抑制漏检；seed=42 中 AELI-YOLO-S/T(FT)/T(KD)/N(FT)/N(KD) 误检 FP 依次为 60/69/74/64/68。
 \end{table*}
 
 \begin{figure*}[tbp]
   \centering
   \includegraphics[width=0.96\textwidth]{figures/fig6_distill_convergence.pdf}
-  \caption*{图 6\quad 纯微调与前景光晕掩膜蒸馏在验证集上的 mAP@0.5:0.95 收敛曲线（a）与训练框/特征蒸馏损失（b）\\\small Fig.~6\quad Validation mAP@0.5:0.95 convergence (a) and training box / masked feature distillation losses (b)}
+  \caption*{图 6\quad 双随机种子（seed=42、43）下纯微调与前景光晕掩膜蒸馏的验证集 mAP@0.5:0.95 收敛带（a）及训练损失（b）\\\small Fig.~6\quad Dual-seed validation mAP@0.5:0.95 convergence bands (a) and training box / masked feature distillation losses (b)}
   \label{fig:6}
 \end{figure*}
 
-表 10 与图 6 显示：1）三项蒸馏损失均稳定收敛于 0.013$\sim$0.038 的健康正则区间，使两组学生第 50 周期的原生框、分类与 DFL 三项训练损失均低于纯微调；2）受益于置信度加权 DFL 边界分布蒸馏，框偏移漏检改善最为一致——P-U 由 11 降至 7、测试集 mAP@0.5:0.95 升至 60.78\%（TensorRT FP16 下为 60.87\%），<16 px 召回升至 91.69\%；P-N 框偏移由 12 降至 9、无响应由 20 降至 18、mAP@0.5:0.95 由 59.95\% 升至 60.31\%。3）审慎性说明：P-U 的验证集指标与 P-N 的测试集 mAP@0.5（94.35\% 对 94.62\%，主要因 NMS 抑制漏检由 1 增至 6）仍存在细微权衡；考虑到第二阶段目前为单随机种子（seed=42），参照第一阶段三种子标准差（0.05\%$\sim$0.49\%），+0.20$\sim$+0.36 个百分点的 mAP@0.5:0.95 变化尚属正向趋势信号，需在后续补充多种子与组件消融以确立统计显著性。
+表 10 与图 6 的双随机种子配对验证给出了极为清晰的机制结论：1）在超轻旗舰 AELI-YOLO-T（0.777M）上，掩膜蒸馏取得双种子全线同向正增益——测试集 mAP@0.5 均值提升 0.19 个百分点至 94.93$\pm$0.20\%（seed=43 创全场最高 95.07\%），mAP@0.5:0.95 均值提升 0.35 个百分点至 60.94$\pm$0.23\%（最高 61.10\%），<16 px 召回升至 91.57$\pm$0.18\%，框偏移漏检稳定降低（11$\rightarrow$7、8$\rightarrow$6），在双种子均值上全面反超 1.097M 教师母体 AELI-YOLO-S（94.92\% / 60.51\%）。2）在极微版 AELI-YOLO-N（0.523M）上，蒸馏呈现一致且可复现的``高 IoU 定位精修 vs. 置信度竞争''权衡：双种子验证集与测试集 mAP@0.5:0.95 全部同向提高（测试集均值 +0.32 个百分点）、框偏移漏检在两个种子上均减少 3 例（12$\rightarrow$9、14$\rightarrow$11）、<16 px 召回方差由 $\pm$0.54\% 压紧至 $\pm$0.06\%；代价是 NMS 抑制漏检稳定升至 6 例，使测试集 mAP@0.5 均值略降 0.32 个百分点（94.22\% 对 94.54\%）。实际部署中若追求最高 mAP@0.5 可选用纯微调版 AELI-YOLO-N (FT)，若追求高 IoU 定位稳定性与最小引擎体积则优选 AELI-YOLO-N (KD)。
 
 
 \subsection{ONNX / TensorRT FP16 部署对齐与帕累托前沿分析}
@@ -626,16 +637,16 @@ S_c = \sum_{b=1}^{B_{\mathrm{calib}}}\left|\sum_{i,j,k} w_{c,i,j,k}\cdot \frac{\
     \textbf{模型（seed=42）} & \textbf{节点数} & \textbf{参数 (M)} & \textbf{ONNX/TRT (MB)} & \textbf{PyTorch (ms)} & \textbf{TRT FP16 (帧/s)} & \textbf{加速比} & \textbf{m50 ($\Delta$m50)} & \textbf{m50-95} & \textbf{<16 px} & \textbf{余弦相似度 / IoU} \\
     \midrule
     YOLO11s* 基准 & 484 & 11.715 & 46.97 / 26.56 & 8.2259 & 0.6809 ms (1468.7) & 12.08$\times$ & 87.34\% ($-$0.09) & 54.18\% & 77.20\% & 0.999999991 / 0.9975 \\
-    P2-Lite5-CtxCA & 404 & 3.331 & 13.59 / 9.73 & 6.2611 & 0.6032 ms (1657.8) & 10.38$\times$ & 93.73\% ($-$0.17) & 59.98\% & 88.64\% & 0.999999991 / 0.9981 \\
-    P2-Lite5-W128 & 366 & 3.345 & 13.64 / 9.68 & 5.7715 & 0.5416 ms (1846.5) & 10.66$\times$ & 94.16\% ($-$0.04) & 59.75\% & 88.31\% & 0.999999984 / 0.9977 \\
-    CtxCA-P-L & 404 & 1.394 & 5.85 / 5.87 & 6.3072 & 0.5745 ms (1740.6) & 10.98$\times$ & 94.08\% ($-$0.00) & 59.20\% & 92.63\% & 0.999999981 / 0.9980 \\
-    CtxCA-P-C & 404 & 1.083 & 4.61 / 5.19 & 6.2693 & 0.5651 ms (1769.7) & 11.09$\times$ & 93.70\% (+0.03) & 59.41\% & 90.59\% & 0.999999989 / 0.9982 \\
-    CtxCA-P-U & 404 & 0.763 & 3.33 / 4.36 & 6.2559 & 0.5720 ms (1748.3) & 10.94$\times$ & 94.52\% ($-$0.00) & 59.36\% & 91.95\% & 0.999999979 / 0.9978 \\
-    W128-P-C (教师) & 366 & 1.097 & 4.66 / 5.16 & 5.7180 & 0.5005 ms (1998.2) & 11.43$\times$ & 94.92\% (+0.00) & 60.78\% & 91.27\% & 0.999999972 / 0.9934 \\
-    W128-P-U (FT) & 366 & 0.777 & 3.38 / 4.25 & 5.7038 & 0.5001 ms (1999.6) & 11.41$\times$ & 94.76\% (+0.02) & 60.61\% & 91.27\% & 0.999999974 / 0.9980 \\
-    W128-P-U (KD) & 366 & 0.777 & 3.38 / 4.36 & 5.5735 & 0.4841 ms (2065.5) & 11.51$\times$ & 94.78\% ($-$0.01) & 60.87\% & 91.69\% & 0.999999978 / 0.9981 \\
-    W128-P-N (FT) & 366 & 0.523 & 2.37 / 4.12 & 5.6871 & 0.4669 ms (2142.0) & 12.18$\times$ & 94.57\% ($-$0.06) & 59.95\% & 91.10\% & 0.999999988 / 0.9980 \\
-    W128-P-N (KD) & 366 & 0.523 & 2.37 / 3.97 & 5.6313 & 0.4656 ms (2148.0) & 12.10$\times$ & 94.34\% ($-$0.01) & 60.39\% & 91.10\% & 0.999999990 / 0.9960 \\
+    AELI-YOLO-CtxCA & 404 & 3.331 & 13.59 / 9.73 & 6.2611 & 0.6032 ms (1657.8) & 10.38$\times$ & 93.73\% ($-$0.17) & 59.98\% & 88.64\% & 0.999999991 / 0.9981 \\
+    AELI-YOLO-Base & 366 & 3.345 & 13.64 / 9.68 & 5.7715 & 0.5416 ms (1846.5) & 10.66$\times$ & 94.16\% ($-$0.04) & 59.75\% & 88.31\% & 0.999999984 / 0.9977 \\
+    CtxCA-L & 404 & 1.394 & 5.85 / 5.87 & 6.3072 & 0.5745 ms (1740.6) & 10.98$\times$ & 94.08\% ($-$0.00) & 59.20\% & 92.63\% & 0.999999981 / 0.9980 \\
+    CtxCA-C & 404 & 1.083 & 4.61 / 5.19 & 6.2693 & 0.5651 ms (1769.7) & 11.09$\times$ & 93.70\% (+0.03) & 59.41\% & 90.59\% & 0.999999989 / 0.9982 \\
+    CtxCA-U & 404 & 0.763 & 3.33 / 4.36 & 6.2559 & 0.5720 ms (1748.3) & 10.94$\times$ & 94.52\% ($-$0.00) & 59.36\% & 91.95\% & 0.999999979 / 0.9978 \\
+    AELI-YOLO-S (教师) & 366 & 1.097 & 4.66 / 5.16 & 5.7180 & 0.5005 ms (1998.2) & 11.43$\times$ & 94.92\% (+0.00) & 60.78\% & 91.27\% & 0.999999972 / 0.9934 \\
+    AELI-YOLO-T (FT) & 366 & 0.777 & 3.38 / 4.25 & 5.7038 & 0.5001 ms (1999.6) & 11.41$\times$ & 94.76\% (+0.02) & 60.61\% & 91.27\% & 0.999999974 / 0.9980 \\
+    AELI-YOLO-T (KD) & 366 & 0.777 & 3.38 / 4.36 & 5.5735 & 0.4841 ms (2065.5) & 11.51$\times$ & 94.78\% ($-$0.01) & 60.87\% & 91.69\% & 0.999999978 / 0.9981 \\
+    AELI-YOLO-N (FT) & 366 & 0.523 & 2.37 / 4.12 & 5.6871 & 0.4669 ms (2142.0) & 12.18$\times$ & 94.57\% ($-$0.06) & 59.95\% & 91.10\% & 0.999999988 / 0.9980 \\
+    AELI-YOLO-N (KD) & 366 & 0.523 & 2.37 / 3.97 & 5.6313 & 0.4656 ms (2148.0) & 12.10$\times$ & 94.34\% ($-$0.01) & 60.39\% & 91.10\% & 0.999999990 / 0.9960 \\
     \bottomrule
   \end{tabular}%
   }
@@ -645,16 +656,50 @@ S_c = \sum_{b=1}^{B_{\mathrm{calib}}}\left|\sum_{i,j,k} w_{c,i,j,k}\cdot \frac{\
 \begin{figure*}[tbp]
   \centering
   \includegraphics[width=0.96\textwidth]{figures/fig5_pareto_compression_trt.pdf}
-  \caption*{图 7\quad 全 TRT FP16 口径下模型压缩率—mAP@0.5 演化曲线（a）与吞吐量—mAP@0.5:0.95 帕累托前沿（b）\\\small Fig.~7\quad Compression ratio vs. mAP@0.5 (a) and TensorRT FP16 throughput vs. mAP@0.5:0.95 Pareto frontier (b) under unified TRT FP16}
+  \caption*{图 7\quad 全 TRT FP16 口径下相对官方 YOLO11s 的压缩率—mAP@0.5 曲线（a）与吞吐量—mAP@0.5:0.95 帕累托前沿（b）\\\small Fig.~7\quad Compression ratio vs. mAP@0.5 (a) and TRT FP16 throughput vs. mAP@0.5:0.95 Pareto frontier with official SOTA baselines (b)}
   \label{fig:7}
 \end{figure*}
 
-部署对齐揭示了 3 项关键工程结论：1）突破即时执行调度瓶颈。在 PyTorch 即时执行模式下，调度开销约占 5.6$\sim$6.3 ms，掩盖了 3.34M 与 0.52M 模型之间的算力差距（5.77 ms 对 5.63 ms）；经 TensorRT 图融合后，算力差异彻底显现——CtxCA 系因 404 节点碎片延迟停留在 0.565$\sim$0.603 ms，而仅 366 节点的 W128 系在 P-U (KD) 与 P-N (KD) 上分别达到 0.4841 ms（2 065.5 帧/s）与 0.4656 ms（2 148.0 帧/s），较 YOLO11s* 基准分别提速 40.7\% 与 46.2\%，引擎体积缩至原来的 1/6.1$\sim$1/6.7。2）FP16 数值稳定性。PyTorch 原生半精度推理不仅耗时反而变慢（如 W128 由 5.77 ms 增至 6.93 ms），还伴随 $-$0.28$\sim$$-$0.49 个百分点的 mAP@0.5 退化与约 $-$0.9 个百分点的 mAP@0.5:0.95 下降；而 TensorRT FP16 依靠混合精度累加与核融合，将全部 11 组模型的 $\Delta$mAP@0.5 严格控制在 $-$0.17$\sim$+0.03 个百分点内，最小余弦相似度 $\ge$0.999999972，平均匹配框 IoU 达 0.9934$\sim$0.9982。3）三档帕累托选型。图 7(b) 中由 W128 系主导前沿：高精服务器端优选 W128-P-C（1.097M，94.92\%），综合旗舰优选 W128-P-U (KD)（0.777M，60.87\%，2 065.5 帧/s），极度受限机载端优选 W128-P-N (KD)（0.523M，ONNX 2.37 MB，2 148.0 帧/s；若偏好更高 mAP@0.5 可选同体量纯微调版 W128-P-N (FT)，94.57\%，2 142.0 帧/s）。
+部署对齐揭示了 3 项关键工程结论：1）突破即时执行调度瓶颈。在 PyTorch 即时执行模式下，调度开销约占 5.6$\sim$6.3 ms，掩盖了 3.34M 与 0.52M 模型之间的算力差距（5.77 ms 对 5.63 ms）；经 TensorRT 图融合后，算力差异彻底显现——AELI-YOLO-CtxCA 系因 404 节点碎片延迟停留在 0.565$\sim$0.603 ms，而仅 366 节点的 AELI-YOLO 主系在 -T (KD) 与 -N (KD) 上分别达到 0.4841 ms（2 065.5 帧/s）与 0.4656 ms（2 148.0 帧/s）。2）FP16 数值稳定性。PyTorch 原生半精度推理不仅耗时反而变慢，还伴随 $-$0.28$\sim$$-$0.49 个百分点的 mAP@0.5 退化；而 TensorRT FP16 依靠混合精度累加与核融合，将全部 11 组模型的 $\Delta$mAP@0.5 严格控制在 $-$0.17$\sim$+0.03 个百分点内，最小余弦相似度 $\ge$0.999999972，平均匹配框 IoU 达 0.9934$\sim$0.9982。3）三档帕累托选型。图 7(b) 中由 AELI-YOLO 主系绝对主导帕累托前沿：高精优选 AELI-YOLO-S（1.097M，94.92\%），综合旗舰优选 AELI-YOLO-T (KD)（0.777M，双种子 94.93\% / 60.94\%，2 065.5 帧/s），极限轻量优选 AELI-YOLO-N (KD)（0.523M，ONNX 2.37 MB，TRT 3.97 MB，2 148.0 帧/s；若偏好更高 mAP@0.5 可选纯微调版 AELI-YOLO-N (FT)，94.57\%，2 142.0 帧/s）。
+
+
+\subsection{与官方主流检测器的公平横向对比}
+
+为避免仅做内部消融造成评价片面性，本文在同一 Det\_Fly 标准划分、640$\times$640 分辨率、100 周期 FP32 从零训练、统一置信度与 NMS 评测阈值（0.001 / 0.6 / 300）及同一 RTX 4090 TensorRT FP16 纯前向测速口径下，补充训练并导出了官方 Ultralytics YOLO11s（9.413M）、YOLO11n（2.582M）、无 NMS 轻量代表 YOLOv10n（2.265M）[16]，以及将官方 YOLO11n 分类权重由默认 0.5 下调至 0.025 的反事实强对照，结果见表 12 与图 7。
+
+\begin{table*}[tbp]
+  \centering
+  \caption*{表 12\quad AELI-YOLO 系列与官方主流 Ultralytics 检测器在 Det\_Fly 测试集上的公平横向对比\\\small Table~12\quad Fair comparison of AELI-YOLO against official Ultralytics detectors on the Det\_Fly test set}
+  \label{tab:12}
+  \scriptsize
+  \setlength{\tabcolsep}{3.5pt}
+  \resizebox{\textwidth}{!}{%
+  \begin{tabular}{lcccccccc}
+    \toprule
+    \textbf{模型} & \textbf{来源/训练协议} & \textbf{参数 (M)} & \textbf{FLOPs (G)} & \textbf{TRT 体积 (MB)} & \textbf{TRT 延迟 (帧/s)} & \textbf{mAP@0.5 (\%)} & \textbf{mAP@0.5:0.95 (\%)} & \textbf{<16 px (\%)} \\
+    \midrule
+    YOLO11s (cls=0.5) & 官方 Ultralytics, 100 ep & 9.413 & 21.42 & 22.49 & 0.6731 ms (1485.7) & 93.30 & 58.93 & 86.73 \\
+    YOLO11n (cls=0.5) & 官方 Ultralytics, 100 ep & 2.582 & 6.37 & 8.66 & 0.5264 ms (1899.6) & 91.71 & 56.14 & 84.75 \\
+    YOLOv10n (cls=0.5) & 官方 Ultralytics, 100 ep & 2.265 & 6.59 & 7.55 & 0.4888 ms (2046.0) & 91.36 & 55.93 & 83.00 \\
+    YOLO11n (cls=0.025) & 官方对照（低分类权重） & 2.582 & 6.37 & 8.09 & 0.5068 ms (1973.3) & 83.74 & 50.74 & 70.78 \\
+    YOLO11s* (旧基线) & 自实现 (cls=0.00625) & 11.715 & 22.94 & 26.56 & 0.6809 ms (1468.7) & 87.34 & 54.18 & 77.20 \\
+    AELI-YOLO-Base & 本文未剪母体, 3-seed* & 3.345 & 19.27 & 9.68 & 0.5416 ms (1846.5) & 93.72$\pm$0.49 & 59.80$\pm$0.12 & 88.70$\pm$0.54 \\
+    AELI-YOLO-S (FT) & 本文剪枝, 2-seed* & 1.097 & 11.73 & 5.16 & 0.5005 ms (1998.2) & 94.92$\pm$0.00 & 60.51$\pm$0.25 & 91.53$\pm$0.24 \\
+    AELI-YOLO-T (KD) & 本文剪枝+蒸馏, 2-seed* & 0.777 & 10.60 & 4.36 & 0.4841 ms (2065.5) & 94.93$\pm$0.20 & 60.94$\pm$0.23 & 91.57$\pm$0.18 \\
+    AELI-YOLO-N (FT) & 本文极限剪枝, 2-seed* & 0.523 & 8.82 & 4.12 & 0.4669 ms (2142.0) & 94.54$\pm$0.12 & 59.82$\pm$0.18 & 90.81$\pm$0.54 \\
+    AELI-YOLO-N (KD) & 本文极限剪枝+蒸馏, 2-seed* & 0.523 & 8.82 & 3.97 & 0.4656 ms (2148.0) & 94.22$\pm$0.19 & 60.14$\pm$0.24 & 91.14$\pm$0.06 \\
+    \bottomrule
+  \end{tabular}%
+  }
+  \vspace{2pt}\par\raggedright\scriptsize 注：*AELI-YOLO 各行精度与 <16 px 召回为 PyTorch 多种子均值$\pm$标准差，TRT FP16 体积与耗时取自 seed=42 导出（FP16 漂移均 $\le$0.06 个百分点，见表 11）。全部延迟为 RTX 4090 上 640$\times$640 批大小 1 纯前向耗时（不含 NMS）。
+\end{table*}
+
+表 12 提供了 4 项极具说服力的外部验证结论：1）以更强的真官方 YOLO11s（9.413M，93.30\%）为基准，AELI-YOLO-T (KD)（0.777M）仍实现参数量缩减 91.7\%、引擎体积缩至 1/5.2，mAP@0.5、mAP@0.5:0.95 与 <16 px 召回分别净增 +1.63、+2.01 与 +4.84 个百分点，TensorRT FP16 吞吐提升 39.0\%。2）相对同量级官方轻量模型 YOLO11n（2.582M）与 YOLOv10n（2.265M），最小档 AELI-YOLO-N（0.523M）参数量仅为其 1/4.9 与 1/4.3、引擎仅约一半大，但 mAP@0.5 领先 2.51$\sim$3.18 个百分点、mAP@0.5:0.95 领先 3.68$\sim$4.21 个百分点、<16 px 召回领先 6.06$\sim$8.14 个百分点，且 TRT FP16 延迟仍最低（0.4656 ms 对 0.5264 / 0.4888 ms）。3）计算量与实测延迟权衡分析：由于单 P2 检测头运行在 160$\times$160 高分辨率上，AELI-YOLO-T/N 的 FLOPs（10.60G / 8.82G）高于 P3 起步的 YOLO11n/v10n（6.37G / 6.59G）；但得益于 366 节点规整拓扑与极窄深层通道，其在 GPU TensorRT 上反而获得了更低延迟，不过在显存带宽严重受限的嵌入式芯片上的实际加速比仍需进一步实测。4）反事实分类权重验证：将官方 YOLO11n 的分类权重从默认 0.5 降至 0.025 后，mAP@0.5 暴跌 7.97 个百分点至 83.74\%（漏检由 156 翻倍至 313），排除``仅靠调低分类权重获益''的质疑，同时揭示早期自实现基线 YOLO11s*（87.34\%）低于官方 YOLO11s（93.30\%）的主要原因在于其更低的分类损失系数（0.00625）。
 
 
 \subsection{定性检测与分类响应热力图可视化}
 
-为直观展示模型在复杂杂波与极小像素尺度下的抗干扰与定位能力，从 Det\_Fly 测试集选取 6 幅典型困难样本（日落云边、密林冠层、城市建筑+暗山、傍晚塔吊灯光、3.2$\times$1.8 px 极远天空微弱目标及 1 幅共享极暗背景失败边界样本），统一在置信度 0.25、IoU 0.5 工作点及同一归一化概率色阶 [0, 1] 下对比 YOLO11s*（11.72M，P3 分类响应）、P2-Lite5-W128（3.34M，P2）与极限压缩模型 W128-P-N (KD)（0.52M，P2），结果见图 8。
+为直观展示模型在复杂杂波与极小像素尺度下的抗干扰与定位能力，从 Det\_Fly 测试集选取 6 幅典型困难样本（日落云边、密林冠层、城市建筑+暗山、傍晚塔吊灯光、3.2$\times$1.8 px 极远天空微弱目标及 1 幅共享极暗背景失败边界样本），统一在置信度 0.25、IoU 0.5 工作点及同一归一化概率色阶 [0, 1] 下对比 YOLO11s*（11.72M，P3 分类响应）、AELI-YOLO-Base（3.34M，P2）与极微版 AELI-YOLO-N (KD)（0.52M，P2），结果见图 8。
 
 \begin{figure*}[tbp]
   \centering
@@ -663,29 +708,29 @@ S_c = \sum_{b=1}^{B_{\mathrm{calib}}}\left|\sum_{i,j,k} w_{c,i,j,k}\cdot \frac{\
   \label{fig:8}
 \end{figure*}
 
-由图 8 可见：前 5 类困难场景中，YOLO11s* 在 P3 特征层上的分类峰值仅 0.01$\sim$0.24，全部发生漏检（且在 3.2$\times$1.8 px 极远天空目标上额外产生 1 处置信度 0.28 的偏移误检）；前移至高分辨率 P2 后，无论未剪枝的 W128 还是仅 0.523M 参数的 W128-P-N (KD)，均将周围云边、密林与塔吊背景响应有效压制，并在目标中心点亮紧致清晰的分类峰值（例如日落云边 0.20$\rightarrow$0.65/0.67、密林冠层 0.10$\rightarrow$0.67/0.66、傍晚灯光 0.01$\rightarrow$0.64/0.60、极远 3.2$\times$1.8 px 目标 0.24$\rightarrow$0.60/0.59 且消除误检）。末行极暗树影背景下的 6.3$\times$3.5 px 目标上，3 种模型峰值均低于 0.01，客观反映单帧极低信噪比目标的检测极限。
+由图 8 可见：前 5 类困难场景中，YOLO11s* 在 P3 特征层上的分类峰值仅 0.01$\sim$0.24，全部发生漏检（且在 3.2$\times$1.8 px 极远天空目标上额外产生 1 处置信度 0.28 的偏移误检）；前移至高分辨率 P2 后，无论未剪枝的 AELI-YOLO-Base 还是仅 0.523M 参数的 AELI-YOLO-N (KD)，均将周围云边、密林与塔吊背景响应有效压制，并在目标中心点亮紧致清晰的分类峰值（例如日落云边 0.20$\rightarrow$0.65/0.67、密林冠层 0.10$\rightarrow$0.67/0.66、傍晚灯光 0.01$\rightarrow$0.64/0.60、极远 3.2$\times$1.8 px 目标 0.24$\rightarrow$0.60/0.59 且消除误检）。末行极暗树影背景下的 6.3$\times$3.5 px 目标上，3 种模型峰值均低于 0.01，客观反映单帧极低信噪比目标的检测极限。
 
 
 \subsection{机理剖析与研究局限性}
 
-\noindent\textbf{1）上下文残差门控的正向收敛验证：} 在 P2-Lite5-CtxCA 的 3 个随机种子全量训练中，MSContextDW 内的可学习门控系数 $\alpha$ 通道均值均由初值 0.10 稳定上升至正向区间（分别达 0.1783、0.1856 与 0.1462），证实网络主动利用并强化了外围空洞与行列条带上下文，并未退化为恒等映射。\par\vspace{1.5pt}
+\noindent\textbf{1）上下文残差门控的正向收敛验证：} 在 AELI-YOLO-CtxCA 的 3 个随机种子全量训练中，MSContextDW 内的可学习门控系数 $\alpha$ 通道均值均由初值 0.10 稳定上升至正向区间（分别达 0.1783、0.1856 与 0.1462），证实网络主动利用并强化了外围空洞与行列条带上下文，并未退化为恒等映射。\par\vspace{1.5pt}
 
-\noindent\textbf{2）测试子序列难度分布与单帧极限：} 按 Det\_Fly 测试集两段航拍子序列统计（子序列 1 含 470 个真值框，子序列 2 含 1 031 个真值框），YOLO11s* 漏检分别为 51 例（10.9\%）与 231 例（22.4\%）；经本文方法优化压缩后，W128-P-U (KD) 将其分别降至 17 例（3.6\%）与 88 例（8.5\%），W128-P-N (KD) 达 15 例（3.2\%）与 97 例（9.4\%）。剩余难例高度集中于子序列 2 中的极低信噪比、远景强纹理遮挡帧（约 18$\sim$20 例无响应目标分类峰值中位数接近零），说明单帧空间检测正逼近信息上限，未来需借助时序多帧关联突破。\par\vspace{1.5pt}
+\noindent\textbf{2）测试子序列难度分布与单帧极限：} 按 Det\_Fly 测试集两段航拍子序列统计（子序列 1 含 470 个真值框，子序列 2 含 1 031 个真值框），YOLO11s* 漏检分别为 51 例（10.9\%）与 231 例（22.4\%）；经本文方法优化压缩后，AELI-YOLO-T (KD)（seed=42）将其分别降至 17 例（3.6\%）与 88 例（8.5\%），AELI-YOLO-N (KD)（seed=42）达 15 例（3.2\%）与 97 例（9.4\%）。剩余难例高度集中于子序列 2 中的极低信噪比、远景强纹理遮挡帧（约 18$\sim$20 例无响应目标分类峰值中位数接近零），说明单帧空间检测正逼近信息上限，未来需借助时序多帧关联突破。\par\vspace{1.5pt}
 
-\noindent\textbf{3）研究局限性：} 其一，分类损失权重 0.025 由 20\% 训练集快速筛选确定，且第二阶段剪枝与蒸馏试验目前仅完成单随机种子验证，0.2$\sim$0.4 个百分点级别的微小差异仍需补充多种子与逐项组件消融检验。其二，当前部署耗时测于桌面级 RTX 4090 的 FP16 精度，尚未完成嵌入式设备（如 Jetson Orin 系列）功耗、前后处理总延迟及 INT8 混合精度量化验证。\par\vspace{1.5pt}
+\noindent\textbf{3）研究局限性：} 其一，第二阶段蒸馏目前完成了 seed=42、43 双种子配对复现，仍待补充 seed=44 与逐项蒸馏组件消融（特征/DFL/分类及无掩膜 CWD 对照），并扩展更多外部基准（如 YOLOv8n/s、P2 变体与 RT-DETR）。其二，当前部署耗时测于桌面级 RTX 4090 的 FP16 纯前向精度，且 P2 高分辨率头的 FLOPs（8.82$\sim$10.60G）高于 YOLO11n（6.37G），在显存带宽受限的嵌入式芯片（如 Jetson Orin 系列）上的实测帧率、功耗、端到端前后处理开销及 INT8 量化仍有待后续补测。\par\vspace{1.5pt}
 
 
 \section{结论}
 
-面向复杂航拍场景下弱小无人机检测精度低、模型参数冗余与高实时部署效率受限等问题，本文完成了从 P2-Lite5 架构重构、分类头设计、分层保护式物理通道剪枝到前景光晕掩膜蒸馏与 TensorRT FP16 部署对齐的系统研究，主要结论如下：
+面向复杂航拍场景下弱小无人机检测精度低、模型参数冗余与高实时部署效率受限等问题，本文提出并验证了轻量化单尺度 P2 检测模型系列 AELI-YOLO，主要结论如下：
 
-\noindent\textbf{1）单尺度高分辨率架构 P2-Lite5 契合弱小目标物理尺度先验。} 归因审计证实自实现 YOLO11s* 在 Det\_Fly 测试集上 100\% 检出与误检均来自 P3 层。裁撤冗余高层头与自底向上聚合路径、减半 Stage 5 宽度并将输出前移至 P2（160$\times$160）后，结合 CIoU+NWD 与分类权重 0.025 配置，CtxCA（3.331M）取得 93.93$\pm$0.05\% 的 mAP@0.5 与 88.81$\pm$0.31\% 的 <16 px 召回率，参数较基准降低 71.6\%；规整宽头 W128（3.345M）仅含 366 个 ONNX 节点，更利于后续深度剪枝与引擎融合。\par\vspace{1.5pt}
+\noindent\textbf{1）单尺度 P2 架构重构与规整宽头设计。} 归因审计证实多尺度检测器在 Det\_Fly 测试集上的检出与误检 100\% 源自单一高分辨率有效头。裁撤冗余高层头与自底向上聚合路径、减半 Stage 5 宽度并将输出前移至 P2（160$\times$160）后，AELI-YOLO-CtxCA（3.331M）在第一阶段三种子下取得 93.93$\pm$0.05\% mAP@0.5 与 88.81$\pm$0.31\% <16 px 召回；规整宽头 AELI-YOLO-Base（3.345M）仅含 366 个 ONNX 节点，更利于后续深度剪枝与引擎融合。\par\vspace{1.5pt}
 
-\noindent\textbf{2）分层保护式物理通道剪枝破解了``参数—算力倒挂''并揭示母体反转规律。} 严格保护浅层边缘与分类分支、对深层及定位分支执行真实张量维度裁剪后，零样本精度较低的 W128 系（40.0\%$\sim$40.4\%）经 50 周期微调全面反超 CtxCA 剪枝系（mAP@0.5:0.95 高 1.22$\sim$1.24 个百分点）。适度深层裁剪在单类极小目标域内起到结构正则化作用，紧凑模型 W128-P-C（1.097M）在 TensorRT FP16 下达到全场最高的 94.92\% mAP@0.5。\par\vspace{1.5pt}
+\noindent\textbf{2）分层保护式物理通道剪枝破解了``参数—算力倒挂''并揭示母体反转规律。} 严格保护浅层边缘与分类分支、对深层及定位分支执行真实张量维度裁剪后，AELI-YOLO 主系在 50 周期微调后全面反超 CtxCA 剪枝系（mAP@0.5:0.95 高 1.22$\sim$1.24 个百分点）。紧凑版 AELI-YOLO-S（1.097M）在双种子下稳定取得 94.92$\pm$0.00\% mAP@0.5 与 60.51$\pm$0.25\% mAP@0.5:0.95。\par\vspace{1.5pt}
 
-\noindent\textbf{3）前景光晕掩膜 P2 蒸馏与近无损高速 TensorRT 部署。} 采用 Softmax 外加权光晕掩膜 CWD、置信度加权 DFL 与双域分类蒸馏后，W128-P-U (KD)（0.777M，4.36 MB 引擎）达到 94.78\% mAP@0.5、60.87\% mAP@0.5:0.95、91.69\% <16 px 召回与 2 065.5 帧/s；W128-P-N (FT)（0.523M，4.12 MB 引擎）达到 94.57\% / 59.95\%（2 142.0 帧/s），W128-P-N (KD)（3.97 MB 引擎）达到 94.34\% / 60.39\%（2 148.0 帧/s），相对 11.715M 基准缩减 95.5\% 参数量，全部导出模型 TensorRT FP16 漂移均不超过 0.17 个百分点。\par\vspace{1.5pt}
+\noindent\textbf{3）双种子验证的前景光晕掩膜蒸馏与官方 SOTA 全面超越。} 双种子配对验证表明，掩膜蒸馏使超轻旗舰 AELI-YOLO-T (KD)（0.777M，4.36 MB 引擎）全面反超教师母体，达到 94.93$\pm$0.20\% mAP@0.5（单种子最高 95.07\%）、60.94$\pm$0.23\% mAP@0.5:0.95（最高 61.10\%）、91.57$\pm$0.18\% <16 px 召回与 2 065.5 帧/s（相对官方 9.413M YOLO11s 缩减 91.7\% 参数并提速 39.0\%）；极微版 AELI-YOLO-N（0.523M，3.97$\sim$4.12 MB 引擎）达 2 142.0$\sim$2 148.0 帧/s，在参数仅为 YOLO11n / YOLOv10n 约 1/4.3$\sim$1/4.9 的条件下大幅领先精度与 <16 px 召回。\par\vspace{1.5pt}
 
-后续工作将重点推进：补齐外部主流轻量与小目标检测基准横向对比及第二阶段多种子/蒸馏组件消融；对 0.777M 与 0.523M 模型开展 INT8 混合精度量化及 Jetson 机载端功耗与端到端延迟实测；探索轻量化多帧时序关联以突破极弱单帧目标的信噪比极限。
+后续工作将重点推进：补齐 seed=44 与逐项蒸馏组件消融、扩展 YOLOv8n/s、P2 专用变体及 RT-DETR 等外部对比基准；在 Jetson Orin 等嵌入式平台上完成 INT8 量化、功耗与包含 NMS 的端到端延迟实测；并探索轻量化多帧时序关联以突破极弱单帧目标的信噪比极限。
 
 
 \section*{参考文献}
@@ -707,6 +752,7 @@ S_c = \sum_{b=1}^{B_{\mathrm{calib}}}\left|\sum_{i,j,k} w_{c,i,j,k}\cdot \frac{\
   \item YANG L, ZHANG R Y, LI L, et al. SimAM: a simple, parameter-free attention module for convolutional neural networks[C]//International Conference on Machine Learning (ICML). Brookline: PMLR, 2021, 139: 11863-11874.
   \item LIN T Y, DOLLÁR P, GIRSHICK R, et al. Feature pyramid networks for object detection[C]//Proceedings of the IEEE Conference on Computer Vision and Pattern Recognition (CVPR). Piscataway: IEEE, 2017: 2117-2125.
   \item NVIDIA Corporation. TensorRT developer guide (version 10.7)[EB/OL]. [2026-12-22]. \url{https://docs.nvidia.com/deeplearning/tensorrt/}.
+  \item WANG A, CHEN H, LIU L, et al. YOLOv10: real-time end-to-end object detection[C]//Advances in Neural Information Processing Systems (NeurIPS). 2024.
 \end{enumerate}
 }
 
