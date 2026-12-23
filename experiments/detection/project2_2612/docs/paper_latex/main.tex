@@ -43,7 +43,7 @@
 \vspace{3pt}
 \begin{minipage}{0.98\textwidth}
   \small\setlength{\parindent}{2em}
-  \textbf{摘要：}\textbf{【目的】}针对复杂航拍场景下弱小无人机目标尺度小、特征信息有限，以及现有多尺度检测网络存在参数冗余和计算开销较大的问题，提出一种轻量化单尺度无人机检测方法 AELI-YOLO，以提升极小目标检测精度和模型推理效率。\textbf{【方法】}首先，设计单尺度高分辨率 P2 检测架构，通过移除冗余高层检测分支及简化特征融合路径，增强网络对极小目标的特征表征能力。其次，提出分层保护式物理通道剪枝策略，根据不同网络层的特征表征与计算贡献差异，对关键特征提取层实施保护，并对其余网络层进行结构化通道裁剪，以降低模型参数量和计算复杂度。最后，针对极小目标前景区域稀疏的问题，设计前景光晕掩膜知识蒸馏方法，通过扩大前景区域的蒸馏关注范围，并结合边界与分类知识迁移，提升轻量化学生模型的特征表达与检测能力。\textbf{【结果】}在 Det\_Fly 无人机检测数据集上，所提方法取得了较好的检测性能。其中，AELI-YOLO-T 模型参数量仅为 0.777M，相较官方 YOLO11s 减少 91.7\%，mAP@0.5 和 mAP@0.5:0.95 分别达到 94.93\% 和 60.94\%，较 YOLO11s 分别提升 1.63 和 2.01 个百分点，极小目标（等效边长小于 16 px）召回率达到 91.57\%，提升 4.84 个百分点。在 TensorRT FP16 部署环境下，模型推理速度达到 2 065.5 FPS，较 YOLO11s 提升 39.0\%。进一步地，AELI-YOLO-N 将参数量压缩至 0.523M，在保持较高检测精度的同时实现了更高的推理吞吐率。\textbf{【结论】}所提方法通过单尺度高分辨率检测架构、分层保护式物理通道剪枝及前景光晕掩膜知识蒸馏，有效降低了弱小无人机检测模型的参数规模，并兼顾了极小目标检测精度与实时推理效率，为资源受限场景下的无人机检测提供了一种轻量化解决方案。\par
+  \textbf{摘要：}\textbf{【目的】}针对复杂航拍场景下弱小无人机目标尺度小、特征信息有限，以及现有多尺度检测网络存在参数冗余和计算开销较大的问题，提出一种轻量化单尺度无人机检测方法 AELI-YOLO，以提升极小目标检测精度和模型推理效率。\textbf{【方法】}首先，设计单尺度高分辨率 P2 检测架构，通过移除冗余高层检测分支及简化特征融合路径，增强网络对极小目标的特征表征能力。其次，提出分层保护式物理通道剪枝策略，根据不同网络层的特征表征与计算贡献差异，对关键特征提取层实施保护，并对其余网络层进行结构化通道裁剪，以降低模型参数量和计算复杂度。最后，针对极小目标前景区域稀疏的问题，设计前景光晕掩膜知识蒸馏方法，通过扩大前景区域的蒸馏关注范围，并结合边界与分类知识迁移，提升轻量化学生模型的特征表达与检测能力。\textbf{【结果】}在 Det\_Fly 无人机检测数据集上，所提方法取得了较好的检测性能。经结构化剪枝与知识蒸馏后，轻量化模型参数量最低压缩至 0.523M。其中，综合性能最优的模型参数量为 0.777M，相较官方 YOLO11s 减少 91.7\%，mAP@0.5 和 mAP@0.5:0.95 分别达到 94.93\% 和 60.94\%，较 YOLO11s 分别提升 1.63 和 2.01 个百分点，极小目标（等效边长小于 16 px）召回率达到 91.57\%。在 TensorRT FP16 部署环境下，推理速度达到 2 065.5 FPS，较 YOLO11s 提升 39.0\%。\textbf{【结论】}所提方法通过单尺度高分辨率检测架构、分层保护式物理通道剪枝及前景光晕掩膜知识蒸馏，有效降低了弱小无人机检测模型的参数规模，并兼顾了极小目标检测精度与实时推理效率，为资源受限场景下的无人机检测提供了一种轻量化解决方案。\par
   \vspace{3pt}
   \noindent\textbf{关键词：}弱小无人机检测；轻量化目标检测；单尺度检测；结构化通道剪枝；知识蒸馏\par
   \vspace{2pt}
@@ -56,7 +56,7 @@
     {\footnotesize ([1. Institution / Department Name, City PostalCode, China])\par}
   \end{center}
   \vspace{2pt}
-  \noindent\textbf{Abstract:} \textbf{[Objective]} To address the limited visual cues of tiny unmanned aerial vehicles (UAVs) in complex aerial scenes and the parameter redundancy and computational overhead of conventional multi-scale detectors, this paper proposes AELI-YOLO, a lightweight single-scale detection method that improves both tiny-target accuracy and inference efficiency. \textbf{[Method]} First, a single-scale high-resolution P2 detection architecture is designed by removing redundant high-stride detection branches and simplifying the feature fusion path to strengthen tiny-target representation. Second, a layer-wise protected physical channel pruning strategy is introduced to preserve critical feature-extraction layers while applying structured channel pruning to redundant layers, thereby reducing parameter count and computational complexity. Finally, a foreground halo-masked knowledge distillation method is further developed to expand the supervision region around tiny-object foregrounds and facilitate feature, localization, and classification knowledge transfer. \textbf{[Result]} On the Det\_Fly UAV detection dataset, the proposed method demonstrates strong performance. Specifically, AELI-YOLO-T contains only 0.777M parameters—91.7\% fewer than official YOLO11s—while achieving 94.93\% mAP@0.5 and 60.94\% mAP@0.5:0.95 (+1.63 and +2.01 percentage points over YOLO11s), with recall on tiny targets (equivalent side length <16 px) reaching 91.57\% (+4.84 percentage points). Under TensorRT FP16 deployment, AELI-YOLO-T reaches 2 065.5 FPS (+39.0\% over YOLO11s). Furthermore, AELI-YOLO-N compresses the model to 0.523M parameters, delivering higher inference throughput while maintaining competitive detection accuracy. \textbf{[Conclusion]} By integrating a single-scale high-resolution P2 architecture, layer-wise protected physical channel pruning, and foreground halo-masked knowledge distillation, AELI-YOLO substantially reduces parameter scale while achieving simultaneous gains in tiny-target accuracy and real-time throughput, offering a practical lightweight solution for resource-constrained UAV detection.\par
+  \noindent\textbf{Abstract:} \textbf{[Objective]} To address the limited visual cues of tiny unmanned aerial vehicles (UAVs) in complex aerial scenes and the parameter redundancy and computational overhead of conventional multi-scale detectors, this paper proposes AELI-YOLO, a lightweight single-scale detection method that improves both tiny-target accuracy and inference efficiency. \textbf{[Method]} First, a single-scale high-resolution P2 detection architecture is designed by removing redundant high-stride detection branches and simplifying the feature fusion path to strengthen tiny-target representation. Second, a layer-wise protected physical channel pruning strategy is introduced to preserve critical feature-extraction layers while applying structured channel pruning to redundant layers, thereby reducing parameter count and computational complexity. Finally, a foreground halo-masked knowledge distillation method is further developed to expand the supervision region around tiny-object foregrounds and facilitate feature, localization, and classification knowledge transfer. \textbf{[Result]} On the Det\_Fly UAV detection dataset, the proposed method demonstrates strong performance. After structured pruning and knowledge distillation, model parameters are compressed to as low as 0.523M. The model with the best overall performance contains 0.777M parameters—91.7\% fewer than official YOLO11s—achieving 94.93\% mAP@0.5 and 60.94\% mAP@0.5:0.95 (+1.63 and +2.01 percentage points over YOLO11s), with tiny-target (equivalent side length <16 px) recall reaching 91.57\%. Under TensorRT FP16 deployment, inference speed reaches 2 065.5 FPS (+39.0\% over YOLO11s). \textbf{[Conclusion]} By integrating a single-scale high-resolution P2 architecture, layer-wise protected physical channel pruning, and foreground halo-masked knowledge distillation, AELI-YOLO substantially reduces parameter scale while achieving simultaneous gains in tiny-target accuracy and real-time throughput, offering a practical lightweight solution for resource-constrained UAV detection.\par
   \vspace{2pt}
   \noindent\textbf{Key words:} tiny UAV detection; lightweight object detection; single-scale detection; structured channel pruning; knowledge distillation\par
   \vspace{4pt}\hrule height 0.5pt\vspace{3pt}
@@ -85,7 +85,7 @@
 
 \noindent\textbf{1）提出 AELI-YOLO 单尺度高分辨率轻量化架构：} 裁撤零贡献的 P4/P5 检测头与自底向上聚合路径，将 Stage 5 通道宽度减半并取消深层 C3k 堆叠，直接基于步长为 4 的 P2 特征图（160$\times$160）输出检测结果；在分类分支中并行设计高稳定上下文注意力分支 AELI-YOLO-CtxCA 与高规整宽通道分支 AELI-YOLO-Base（128 通道），揭示二者在未剪枝与深度剪枝阶段的适用边界与``母体反转''规律。\par\vspace{1.5pt}
 
-\noindent\textbf{2）提出分层保护式一阶泰勒物理通道剪枝框架：} 针对深层参数冗余与高分辨率定位分支算力热点的失配，实施``浅层与分类支路零剪枝、深层与定位支路分层重剪''策略，给出 C3k2、SPPF、C2PSA 及定位分支的耦合实体张量裁剪方案并持久化保存结构化通道元数据，构建 AELI-YOLO-S（1.097M）、AELI-YOLO-T（0.777M）与 AELI-YOLO-N（0.523M）三档物理缩容模型。\par\vspace{1.5pt}
+\noindent\textbf{2）提出分层保护式一阶泰勒物理通道剪枝框架：} 针对深层参数冗余与高分辨率定位分支算力热点的失配，实施``浅层与分类支路零剪枝、深层与定位支路分层重剪''策略，给出 C3k2、SPPF、C2PSA 及定位分支的耦合实体张量裁剪方案并持久化保存结构化通道元数据，可按不同压缩力度实例化出 0.523M$\sim$1.097M 的轻量化模型。\par\vspace{1.5pt}
 
 \noindent\textbf{3）设计前景光晕掩膜 P2 联合知识蒸馏损失：} 面向极小目标前景不足 1\% 面积的稀疏性，通过扩展前景邻域光晕掩膜并将空间权重置于通道 Softmax 之外，联合置信度加权 DFL 边界蒸馏与前景/难负背景双域分类蒸馏；两次独立随机种子（seed=42、43）配对试验显示，蒸馏在 AELI-YOLO-T 上均取得了优于教师母体的测试集均值表现，并在 AELI-YOLO-N 上改善了高 IoU 定位指标。\par\vspace{1.5pt}
 
@@ -225,7 +225,7 @@ S_c = \sum_{b=1}^{B_{\mathrm{calib}}}\left|\sum_{i,j,k} w_{c,i,j,k}\cdot \frac{\
 
 \noindent\textbf{5）定位分支算力减负裁剪：} 针对占全网 21.6\% 算力的两层 160$\times$160 高分辨率 3$\times$3 定位卷积，依次按比例裁剪其中间通道，并同步缩减末层 1$\times$1 边界分布投影卷积的输入维度。\par\vspace{1.5pt}
 
-每次物理裁剪完成后，各层精确整数通道配置以结构化元数据形式随模型配置与权重一并保存。在后续验证、分析、导出、微调与蒸馏流程中，只需读取该元数据即可自动重建剪枝后的实体网络拓扑并无缝加载权重。本文主模型系列按规模与定位划分为 3 档：AELI-YOLO-S（Small/Compact 紧凑剪枝版，1.097M，兼任冻结蒸馏教师）、AELI-YOLO-T（Tiny 轻量化学生主推版，0.777M，均衡精度与速度）与 AELI-YOLO-N（Nano 极轻量化版，0.523M，面向极限体积与高吞吐场景）；未剪枝的 AELI-YOLO-Base（3.345M）与 AELI-YOLO-CtxCA（3.331M）仅作为方法构建与消融对比变体。表 2 列出预设剪枝方案及各层实际物理通道数，算法 1 给出完整流程。
+每次物理裁剪完成后，各层精确整数通道配置以结构化元数据形式随模型配置与权重一并保存。在后续验证、分析、导出、微调与蒸馏流程中，只需读取该元数据即可自动重建剪枝后的实体网络拓扑并无缝加载权重。表 2 列出本文预设的 4 档剪枝比例及各层实际物理通道数（各模型规格的命名与实验定位详见 2.5 节），算法 1 给出完整流程。
 
 \begin{table*}[tbp]
   \centering
@@ -520,7 +520,7 @@ S_c = \sum_{b=1}^{B_{\mathrm{calib}}}\left|\sum_{i,j,k} w_{c,i,j,k}\cdot \frac{\
 
 \subsection{分层保护式物理通道剪枝试验}
 
-分别以 AELI-YOLO-CtxCA（3.331M）与 AELI-YOLO-Base（3.345M）为母体，按 1.2 节策略执行一阶泰勒物理通道剪枝与 50 周期全量联合微调（seed=42），结果见表 8，AELI-YOLO 主系关键模块裁剪前后实测参数与 FLOPs 见表 9。
+为系统评估不同压缩粒度下的性能边界，本文按剪枝力度从剪枝前母体 AELI-YOLO-Base（3.345M）实例化出 3 个模型规格：AELI-YOLO-S（Small/Compact 紧凑规格，1.097M，兼作后续蒸馏教师）、AELI-YOLO-T（Tiny 综合规格，0.777M，兼顾精度与速度）与 AELI-YOLO-N（Nano 极限规格，0.523M，追求极低参数量与高吞吐）；AELI-YOLO-CtxCA（3.331M）仅作为消融对照分支保留。以下分别以 AELI-YOLO-CtxCA 与 AELI-YOLO-Base 为母体，按 1.2 节策略执行一阶泰勒物理通道剪枝与 50 周期全量联合微调（seed=42），结果见表 8，AELI-YOLO 主系关键模块裁剪前后实测参数与 FLOPs 见表 9。
 
 \begin{table*}[tbp]
   \centering
