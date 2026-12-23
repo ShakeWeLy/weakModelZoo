@@ -125,9 +125,9 @@ class RepConv(nn.Module):
 
 
 def fuse_repconv(module: nn.Module) -> nn.Module:
-    """递归将模型中的 RepConv 融合为部署态单分支卷积。"""
+    """递归将模型中的 RepConv / RepCtxDW 等可重参数化模块融合为部署态单分支卷积。"""
     for child in module.modules():
-        if isinstance(child, RepConv):
+        if isinstance(child, RepConv) or callable(getattr(child, "switch_to_deploy", None)):
             child.switch_to_deploy()
     return module
 

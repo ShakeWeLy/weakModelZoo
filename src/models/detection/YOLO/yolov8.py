@@ -193,6 +193,132 @@ def _normalize_task_interact_mode(task_interact: bool | str) -> str:
     raise ValueError(f"未知 task_interact 模式: {task_interact}（可选 False / True / 'v1' / 'detach' / 'v2'）")
 
 
+class RepCtxDW(nn.Module):
+    """Structurally re-parameterizable multi-scale context depthwise conv for W128 cls head.
+
+    Training: parallel strictly-linear DWConv(3x3), dilated DWConv(3x3, d=2), strip DWConv(1x5 / 5x1),
+    and identity BN, summed BEFORE a single shared SiLU activation.
+    Deploy (``switch_to_deploy``): algebraically folded into ONE dense 5x5 DWConv(bias=True) + SiLU,
+    preserving the exact ONNX node count and TensorRT graph regularity of plain W128.
+    """
+
+    def __init__(
+        self,
+        c: int,
+        init_alpha: float = 0.1,
+        dilation: int = 2,
+        strip_k: int = 5,
+    ) -> None:
+        super().__init__()
+        self.c = int(c)
+        self.dilation = int(dilation)
+        self.strip_k = int(strip_k)
+        if self.strip_k % 2 == 0 or self.strip_k < 3:
+            raise ValueError(f"strip_k 须为 >=3 的奇数，收到 {self.strip_k}")
+        if self.dilation < 1:
+            raise ValueError(f"dilation 须为正整数，收到 {self.dilation}")
+        self.k_eq = max(3, 2 * self.dilation + 1, self.strip_k)
+        self.deploy = False
+
+        def _dw_bn(ksize: int | tuple[int, int], pad: int | tuple[int, int], dil: int = 1) -> nn.Sequential:
+            return nn.Sequential(
+                nn.Conv2d(self.c, self.c, ksize, stride=1, padding=pad, dilation=dil, groups=self.c, bias=False),
+                nn.BatchNorm2d(self.c, eps=1e-3, momentum=0.03),
+            )
+
+        sp = self.strip_k // 2
+        self.dw3 = _dw_bn(3, 1, 1)
+        self.dw_d2 = _dw_bn(3, self.dilation, self.dilation)
+        self.strip_h = _dw_bn((1, self.strip_k), (0, sp), 1)
+        self.strip_v = _dw_bn((self.strip_k, 1), (sp, 0), 1)
+        self.id_bn = nn.BatchNorm2d(self.c, eps=1e-3, momentum=0.03)
+        self.alpha_d = nn.Parameter(torch.full((1, self.c, 1, 1), float(init_alpha)))
+        self.alpha_s = nn.Parameter(torch.full((1, self.c, 1, 1), float(init_alpha)))
+        self.act = nn.SiLU()
+
+    @staticmethod
+    def _fuse_bn(conv: nn.Conv2d, bn: nn.BatchNorm2d) -> tuple[torch.Tensor, torch.Tensor]:
+        assert bn.running_mean is not None and bn.running_var is not None
+        std = (bn.running_var.float() + bn.eps).sqrt()
+        scale = bn.weight.float() / std
+        w = conv.weight.float() * scale.view(-1, 1, 1, 1)
+        b = bn.bias.float() - bn.running_mean.float() * scale
+        return w, b
+
+    @staticmethod
+    def _fuse_identity_bn(bn: nn.BatchNorm2d, k_eq: int) -> tuple[torch.Tensor, torch.Tensor]:
+        assert bn.running_mean is not None and bn.running_var is not None
+        c = bn.num_features
+        std = (bn.running_var.float() + bn.eps).sqrt()
+        scale = bn.weight.float() / std
+        w = torch.zeros((c, 1, k_eq, k_eq), dtype=torch.float32, device=bn.weight.device)
+        cy = k_eq // 2
+        w[:, 0, cy, cy] = scale
+        b = bn.bias.float() - bn.running_mean.float() * scale
+        return w, b
+
+    def get_equivalent_kernel_bias(self) -> tuple[torch.Tensor, torch.Tensor]:
+        if self.deploy:
+            return self.rbr_reparam.weight.detach(), self.rbr_reparam.bias.detach()
+        k = self.k_eq
+        cy = k // 2
+        w3, b3 = self._fuse_bn(self.dw3[0], self.dw3[1])
+        wd, bd = self._fuse_bn(self.dw_d2[0], self.dw_d2[1])
+        wh, bh = self._fuse_bn(self.strip_h[0], self.strip_h[1])
+        wv, bv = self._fuse_bn(self.strip_v[0], self.strip_v[1])
+        wi, bi = self._fuse_identity_bn(self.id_bn, k)
+
+        ad = self.alpha_d.float().view(-1, 1, 1, 1)
+        as_ = 0.5 * self.alpha_s.float().view(-1, 1, 1, 1)
+
+        kernel = wi.clone()
+        kernel[:, :, cy - 1 : cy + 2, cy - 1 : cy + 2] += w3
+        d = self.dilation
+        kernel[:, :, cy - d : cy + d + 1 : d, cy - d : cy + d + 1 : d] += wd * ad
+        sp = self.strip_k // 2
+        kernel[:, :, cy : cy + 1, cy - sp : cy + sp + 1] += wh * as_
+        kernel[:, :, cy - sp : cy + sp + 1, cy : cy + 1] += wv * as_
+
+        bias = bi + b3 + bd * ad.view(-1) + (bh + bv) * as_.view(-1)
+        return kernel, bias
+
+    def switch_to_deploy(self) -> None:
+        if self.deploy:
+            return
+        kernel, bias = self.get_equivalent_kernel_bias()
+        ref = self.dw3[0]
+        reparam = nn.Conv2d(
+            self.c,
+            self.c,
+            self.k_eq,
+            stride=1,
+            padding=self.k_eq // 2,
+            groups=self.c,
+            bias=True,
+            device=ref.weight.device,
+            dtype=ref.weight.dtype,
+        )
+        with torch.no_grad():
+            reparam.weight.copy_(kernel.to(ref.weight.dtype))
+            reparam.bias.copy_(bias.to(ref.weight.dtype))
+        self.rbr_reparam = reparam
+        for attr in ("dw3", "dw_d2", "strip_h", "strip_v", "id_bn", "alpha_d", "alpha_s"):
+            if hasattr(self, attr):
+                delattr(self, attr)
+        self.deploy = True
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        if self.deploy:
+            return self.act(self.rbr_reparam(x))
+        out = (
+            self.dw3(x)
+            + self.alpha_d * self.dw_d2(x)
+            + 0.5 * self.alpha_s * (self.strip_h(x) + self.strip_v(x))
+            + self.id_bn(x)
+        )
+        return self.act(out)
+
+
 class MSContextDW(nn.Module):
     """Multi-scale isotropic + dilated + directional strip depthwise context for cls."""
 
@@ -305,10 +431,10 @@ def _normalize_cls_context_mode(cls_context: bool | str) -> str:
         return "none"
     if mode in ("true", "v1", "1"):
         return "v1"
-    if mode in ("dec", "dual", "ca", "ca_only", "ctx_simam", "simam"):
+    if mode in ("dec", "dual", "ca", "ca_only", "ctx_simam", "simam", "rep_ctx"):
         return mode
     raise ValueError(
-        f"未知 cls_context 模式: {cls_context}（可选 False / True / 'v1' / 'dec' / 'dual' / 'ca' / 'ca_only' / 'ctx_simam' / 'simam'）"
+        f"未知 cls_context 模式: {cls_context}（可选 False / True / 'v1' / 'dec' / 'dual' / 'ca' / 'ca_only' / 'ctx_simam' / 'simam' / 'rep_ctx'）"
     )
 
 
@@ -384,6 +510,8 @@ class Detect(nn.Module):
                     stem1: nn.Module = MSContextDW(c3, dilation=3, strip_k=7)
                 elif mode in ("v1", "dec", "ca", "ctx_simam"):
                     stem1 = MSContextDW(c3, decoupled=(mode == "dec"))
+                elif mode == "rep_ctx":
+                    stem1 = RepCtxDW(c3)
                 else:
                     stem1 = DWConv(c3, c3, 3)
                 s1_layers: list[nn.Module] = [stem1, Conv(c3, c3, 1)]

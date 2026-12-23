@@ -438,7 +438,7 @@ def analyze(args: argparse.Namespace) -> Path:
     model.load_state_dict(state["model"])
     from src.models.detection.YOLO.yolo11_common import RepConv, fuse_repconv
 
-    has_repconv = any(isinstance(m, RepConv) for m in model.modules())
+    has_repconv = any(isinstance(m, RepConv) or callable(getattr(m, "switch_to_deploy", None)) for m in model.modules())
     repconv_fused = False
     if has_repconv and not bool(getattr(args, "no_fuse", False)):
         fuse_repconv(model)
