@@ -4,17 +4,20 @@
 #   B: A + RepPDCDW                 (PiDiNet ICCV'21 + CDCN CVPR'20，重参数化折叠回 3x3 DW / 366 节点)
 #   C: A + DiffLCM                  (MPCM PR'16 + ALCNet TGRS'21，8 方向符号一致可微局部对比度先验)
 #   D: A + RepPDCDW + DiffLCM       (检验两种机制是否正交互补)
+#   E: A + SET-HBS                  (CVPR'25 适配：训练态 2D-FFT 背景高频抑制，零推理开销 / 366 节点)
 #
-# 特性：防 SSH 断开、单项失败不中断队列、已完成自动跳过、自动导出 ONNX + TRT FP16 对齐、末尾输出 A/B/C/D 汇总表。
+# 特性：防 SSH 断开、单项失败不中断队列、已完成自动跳过、自动导出 ONNX + TRT FP16 对齐、末尾输出 A/B/C/D/E 汇总表。
 #
 # 用法（仓库根目录）：
-#   # 推荐先跑 FAST=1 快速摸底 (B + C + D，约 2.8 小时，RTX 4090)：
+#   # 推荐先跑 FAST=1 快速摸底 (B + C + D + E，约 3.7 小时，RTX 4090)：
 #   FAST=1 nohup bash experiments/detection/project2_2612/run_pdc_lcm_ablation.sh > /dev/null 2>&1 &
 #   tail -f experiments/detection/project2_2612/runs/pdc_lcm_latest.log
 #
-#   # 筛出胜者后跑全量 100ep（例如全量跑 B+C+D 约 6 小时，或只跑 D）：
+#   # 仅跑新增 E 组 (FAST=1 约 56 分钟)：
+#   FAST=1 RUN_B=0 RUN_C=0 RUN_D=0 RUN_E=1 nohup bash experiments/detection/project2_2612/run_pdc_lcm_ablation.sh > /dev/null 2>&1 &
+#
+#   # 筛出胜者后跑全量 100ep（例如全量跑 B+C+D+E 或只跑胜出组合）：
 #   nohup bash experiments/detection/project2_2612/run_pdc_lcm_ablation.sh > /dev/null 2>&1 &
-#   RUN_B=0 RUN_C=0 RUN_D=1 nohup bash experiments/detection/project2_2612/run_pdc_lcm_ablation.sh > /dev/null 2>&1 &
 
 set -u -o pipefail
 
@@ -58,20 +61,21 @@ RUN_TESTS="${RUN_TESTS:-1}"
 RUN_B="${RUN_B:-1}"
 RUN_C="${RUN_C:-1}"
 RUN_D="${RUN_D:-1}"
+RUN_E="${RUN_E:-1}"
 
 PASSED=()
 SKIPPED=()
 FAILED=()
 
 log "============================================================"
-log "A/B/C/D (PDC & LCM) 2x2 正交消融启动 (PID=$$)"
-log "FAST=$FAST | FORCE=$FORCE | EXPORT_AFTER=$EXPORT_AFTER | RUN: B=$RUN_B C=$RUN_C D=$RUN_D"
+log "A/B/C/D/E (PDC / LCM / SET-HBS) 消融队列启动 (PID=$$)"
+log "FAST=$FAST | FORCE=$FORCE | EXPORT_AFTER=$EXPORT_AFTER | RUN: B=$RUN_B C=$RUN_C D=$RUN_D E=$RUN_E"
 log "DATA_DIR=$DATA_DIR | PYTHON_BIN=$PYTHON_BIN | ORT_PYTHON=$ORT_PYTHON"
 log "============================================================"
 
 if [[ "$RUN_TESTS" == "1" ]] && "$PYTHON_BIN" -c "import pytest" >/dev/null 2>&1; then
-  log "[Pre-check] 运行 test_pdc_lcm.py ..."
-  if ! "$PYTHON_BIN" -m pytest "$PROJ/tests/test_pdc_lcm.py" -v 2>&1 | tee -a "$QUEUE_LOG"; then
+  log "[Pre-check] 运行 test_pdc_lcm.py + test_set_hbs.py ..."
+  if ! "$PYTHON_BIN" -m pytest "$PROJ/tests/test_pdc_lcm.py" "$PROJ/tests/test_set_hbs.py" -v 2>&1 | tee -a "$QUEUE_LOG"; then
     log "[ERROR] 单元测试失败，终止队列"
     exit 1
   fi
@@ -154,8 +158,9 @@ PYEOF
 [[ "$RUN_B" == "1" ]] && run_variant "B_PDC"     "YOLO11_official_p2_lite5_clsgain_nwd_cv3w128_pdc"     "yolo11s_official_p2_lite5_clsgain_nwd_cv3w128_pdc_seed42"
 [[ "$RUN_C" == "1" ]] && run_variant "C_LCM"     "YOLO11_official_p2_lite5_clsgain_nwd_cv3w128_lcm"     "yolo11s_official_p2_lite5_clsgain_nwd_cv3w128_lcm_seed42"
 [[ "$RUN_D" == "1" ]] && run_variant "D_PDC_LCM" "YOLO11_official_p2_lite5_clsgain_nwd_cv3w128_pdc_lcm" "yolo11s_official_p2_lite5_clsgain_nwd_cv3w128_pdc_lcm_seed42"
+[[ "$RUN_E" == "1" ]] && run_variant "E_SET_HBS" "YOLO11_official_p2_lite5_clsgain_nwd_cv3w128_set_hbs" "yolo11s_official_p2_lite5_clsgain_nwd_cv3w128_set_hbs_seed42"
 
-log "================ 汇总 A/B/C/D 2x2 正交消融表 ================"
+log "================ 汇总 A/B/C/D/E 消融表 ================"
 "$PYTHON_BIN" - "$RUNS_ROOT" "$EXPORTS_ROOT" "$FAST" << 'PYEOF' 2>&1 | tee -a "$QUEUE_LOG"
 import csv, json, sys
 from pathlib import Path
@@ -166,6 +171,7 @@ specs = [
     ("B (A + PDC)",       "YOLO11_official_p2_lite5_clsgain_nwd_cv3w128_pdc"),
     ("C (A + LCM)",       "YOLO11_official_p2_lite5_clsgain_nwd_cv3w128_lcm"),
     ("D (A + PDC + LCM)", "YOLO11_official_p2_lite5_clsgain_nwd_cv3w128_pdc_lcm"),
+    ("E (A + SET-HBS)",   "YOLO11_official_p2_lite5_clsgain_nwd_cv3w128_set_hbs"),
 ]
 rows = []
 for lbl, grp in specs:
@@ -229,7 +235,7 @@ if rows:
         w.writeheader()
         w.writerows(rows)
     md = [
-        f"# A/B/C/D (PDC & LCM) 2×2 正交消融总表 ({suf})",
+        f"# A/B/C/D/E (PDC / LCM / SET-HBS) 消融总表 ({suf})",
         "",
         "| 组别 | Params(M) | FLOPs(G) | val m50/m95 | test m50/m95 | P / R | `<16px` | cls_low / box / no_resp | 节点 | TRT FP16 (FPS) | TRT m50 |",
         "|---|---:|---:|---|---|---|---|---|---:|---|---:|",

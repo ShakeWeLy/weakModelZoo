@@ -15,6 +15,7 @@ from typing import Any, Mapping, Sequence
 import numpy as np
 import torch
 from torch import nn
+import torch.nn.functional as F
 from torch.utils.data import DataLoader
 
 import yaml
@@ -47,6 +48,76 @@ def resolve_device(requested: str | None) -> torch.device:
 
 def _on_off(flag: bool) -> str:
     return "on" if flag else "off"
+
+
+def apply_set_hbs_batch(
+    imgs: torch.Tensor,
+    targets: torch.Tensor,
+    *,
+    prob: float = 0.5,
+    rhos: Sequence[float] = (0.18, 0.28, 0.40),
+    beta_min: float = 0.25,
+    beta_max: float = 0.70,
+    min_pad_px: float = 16.0,
+    pad_scale: float = 1.5,
+    feather_k: int = 15,
+) -> torch.Tensor:
+    """SET-HBS (adapted from Sun et al., CVPR 2025): training-stage 2D-FFT background high-frequency smoothing.
+
+    Applies hierarchical Gaussian low-pass filtering in the 2D Fourier domain strictly to background regions
+    outside generously padded, softly feathered ground-truth neighborhoods. Zero inference/ONNX/TRT cost.
+    """
+    if prob <= 0.0 or imgs.ndim != 4:
+        return imgs
+    b, _c, h, w = imgs.shape
+    device = imgs.device
+    orig_dtype = imgs.dtype
+    apply_mask = torch.rand(b, device=device) < float(prob)
+    if not apply_mask.any():
+        return imgs
+    sel_idx = apply_mask.nonzero(as_tuple=False).squeeze(1)
+    n_sel = int(sel_idx.numel())
+    sel_imgs = imgs[sel_idx].float()
+
+    # Build smooth 2D Gaussian low-pass filter per selected image (no ringing artifacts)
+    fy = torch.fft.fftfreq(h, device=device, dtype=torch.float32) * 2.0
+    fx = torch.fft.rfftfreq(w, device=device, dtype=torch.float32) * 2.0
+    r2 = fy.view(-1, 1).square() + fx.view(1, -1).square()  # (H, W//2+1) in [0, 2]
+    rho_choices = torch.tensor(tuple(float(r) for r in rhos), device=device, dtype=torch.float32)
+    pick = torch.randint(0, len(rho_choices), (n_sel,), device=device)
+    rho = rho_choices[pick].view(n_sel, 1, 1, 1)
+    filt = torch.exp(-r2.view(1, 1, h, fx.numel()) / (2.0 * rho.square().clamp(min=1e-6)))
+    img_low = torch.fft.irfft2(torch.fft.rfft2(sel_imgs) * filt, s=(h, w)).clamp(0.0, 1.0)
+
+    # Generous soft-feathered foreground protection mask (prevents tight box-seam shortcuts)
+    fg_mask = torch.zeros((n_sel, 1, h, w), device=device, dtype=torch.float32)
+    if targets.numel() > 0:
+        idx_map = {int(bi): li for li, bi in enumerate(sel_idx.tolist())}
+        t_cpu = targets.detach().cpu()
+        for row in t_cpu:
+            bi = int(row[0].item())
+            li = idx_map.get(bi)
+            if li is None:
+                continue
+            xc, yc, bw, bh = float(row[2]) * w, float(row[3]) * h, float(row[4]) * w, float(row[5]) * h
+            pad = max(float(min_pad_px), float(pad_scale) * max(bw, bh))
+            x1 = max(0, int(math.floor(xc - 0.5 * bw - pad)))
+            y1 = max(0, int(math.floor(yc - 0.5 * bh - pad)))
+            x2 = min(w, int(math.ceil(xc + 0.5 * bw + pad)))
+            y2 = min(h, int(math.ceil(yc + 0.5 * bh + pad)))
+            if x2 > x1 and y2 > y1:
+                fg_mask[li, 0, y1:y2, x1:x2] = 1.0
+        fk = max(3, int(feather_k) | 1)
+        fp = fk // 2
+        fg_mask = F.avg_pool2d(fg_mask, kernel_size=fk, stride=1, padding=fp, count_include_pad=False)
+        fg_mask = F.avg_pool2d(fg_mask, kernel_size=fk, stride=1, padding=fp, count_include_pad=False).clamp(0.0, 1.0)
+
+    beta = (float(beta_min) + (float(beta_max) - float(beta_min)) * torch.rand(n_sel, 1, 1, 1, device=device))
+    w_bg = beta * (1.0 - fg_mask)
+    blended = sel_imgs * (1.0 - w_bg) + img_low * w_bg
+    out = imgs.clone()
+    out[sel_idx] = blended.to(dtype=orig_dtype)
+    return out
 
 
 class Trainer:
@@ -95,6 +166,21 @@ class Trainer:
             else None
         )
         self._mosaic_closed = False
+
+        # SET-HBS (CVPR 2025 adapted): training-stage 2D-FFT high-frequency background smoothing (0 inference cost)
+        self.set_hbs_prob = float(tr.get("set_hbs_prob", 0.0))
+        if not (0.0 <= self.set_hbs_prob <= 1.0):
+            raise ValueError(f"train.set_hbs_prob 须在 [0, 1] 范围内，当前 {self.set_hbs_prob}")
+        hbs_rhos_raw = tr.get("set_hbs_rhos", (0.18, 0.28, 0.40))
+        self.set_hbs_rhos = tuple(float(r) for r in hbs_rhos_raw)
+        self.set_hbs_beta_min = float(tr.get("set_hbs_beta_min", 0.25))
+        self.set_hbs_beta_max = float(tr.get("set_hbs_beta_max", 0.70))
+        self.set_hbs_close_epochs = int(tr.get("set_hbs_close_epochs", self.close_mosaic))
+        self.set_hbs_stop_epoch = (
+            self.num_epochs - self.set_hbs_close_epochs + 1
+            if (self.set_hbs_prob > 0.0 and 0 < self.set_hbs_close_epochs < self.num_epochs)
+            else None
+        )
 
         self.train_set = YoloDetDataset(
             data_dir / "images" / "train", data_dir / "labels" / "train", self.img_size,
@@ -290,6 +376,12 @@ class Trainer:
             log.info(self.criterion.describe())
         if self.kd_criterion is not None:
             log.info(self.kd_criterion.describe())
+        if self.set_hbs_prob > 0.0:
+            stop_txt = f"@E{self.set_hbs_stop_epoch}" if self.set_hbs_stop_epoch is not None else "全程开启"
+            log.info(
+                f"[SET-HBS] prob={self.set_hbs_prob:g} rhos={self.set_hbs_rhos} "
+                f"beta=[{self.set_hbs_beta_min:g},{self.set_hbs_beta_max:g}] close={stop_txt} (零推理开销)"
+            )
         log.info(f"优化器 {self.hp.get('optimizer')} lr={self.hp['learning_rate']} "
                  f"momentum={self.hp.get('momentum')} wd={self.hp.get('weight_decay')} | "
                  f"调度 {self.hp.get('lr_scheduler')} | epochs={self.num_epochs} | warmup={self.nw}steps")
@@ -335,6 +427,15 @@ class Trainer:
         for i, (imgs, targets) in enumerate(self._batches(self.train_loader)):
             imgs = imgs.to(self.device, non_blocking=True).float() / 255.0
             targets = targets.to(self.device, non_blocking=True)
+            if self.set_hbs_prob > 0.0 and (self.set_hbs_stop_epoch is None or epoch < self.set_hbs_stop_epoch):
+                imgs = apply_set_hbs_batch(
+                    imgs,
+                    targets,
+                    prob=self.set_hbs_prob,
+                    rhos=self.set_hbs_rhos,
+                    beta_min=self.set_hbs_beta_min,
+                    beta_max=self.set_hbs_beta_max,
+                )
             self._warmup((epoch - 1) * self.nb + i, epoch_lrs)
             self.optimizer.zero_grad(set_to_none=True)
             with torch.autocast(self.device.type, enabled=self.use_amp):
