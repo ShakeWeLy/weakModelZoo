@@ -626,7 +626,32 @@ def _normalize_cls_context_mode(cls_context: bool | str) -> str:
     )
 
 
-BOX_MODES = ("std", "half", "dw", "dw_half")
+class SKBoxDW(nn.Module):
+    """Selective-Kernel Multi-Scale Depthwise Softmax block (SKNet, CVPR'19) for lightweight cv2 box branch.
+
+    Runs parallel DWConv(3x3) (tight <16px edges) and DWConv(5x5) (16~32px contours), then uses GAP +
+    1x1 MLP + per-channel Softmax over the 2 scales to adaptively fuse box-regression features.
+    """
+
+    def __init__(self, c: int, reduction: int = 4, min_mid: int = 16) -> None:
+        super().__init__()
+        self.c = int(c)
+        c_mid = max(int(min_mid), self.c // int(reduction))
+        self.dw3 = DWConv(self.c, self.c, 3)
+        self.dw5 = DWConv(self.c, self.c, 5)
+        self.fc1 = nn.Sequential(nn.Conv2d(self.c, c_mid, 1, bias=True), nn.SiLU())
+        self.fc2 = nn.Conv2d(c_mid, self.c * 2, 1, bias=True)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        y3 = self.dw3(x)
+        y5 = self.dw5(x)
+        s = (y3 + y5).mean(dim=(2, 3), keepdim=True)
+        w = self.fc2(self.fc1(s)).view(x.shape[0], 2, self.c, 1, 1)
+        w = F.softmax(w, dim=1)
+        return w[:, 0] * y3 + w[:, 1] * y5
+
+
+BOX_MODES = ("std", "half", "dw", "dw_half", "dw_ca", "dw_sk", "dw_rep")
 
 
 def _normalize_box_mode(box_mode: str | None) -> str:
@@ -641,10 +666,18 @@ def _normalize_box_mode(box_mode: str | None) -> str:
 
 
 def _build_cv2_branch(in_ch: int, c_mid: int, reg_max: int, box_mode: str) -> nn.Sequential:
-    dw = box_mode in ("dw", "dw_half")
-    if dw:
+    if box_mode in ("dw", "dw_half"):
         b0: nn.Module = nn.Sequential(DWConv(in_ch, in_ch, 3), Conv(in_ch, c_mid, 1))
         b1: nn.Module = nn.Sequential(DWConv(c_mid, c_mid, 3), Conv(c_mid, c_mid, 1))
+    elif box_mode == "dw_ca":
+        b0 = nn.Sequential(DWConv(in_ch, in_ch, 3), Conv(in_ch, c_mid, 1))
+        b1 = nn.Sequential(DWConv(c_mid, c_mid, 3), Conv(c_mid, c_mid, 1), CoordAtt(c_mid))
+    elif box_mode == "dw_sk":
+        b0 = nn.Sequential(SKBoxDW(in_ch), Conv(in_ch, c_mid, 1))
+        b1 = nn.Sequential(SKBoxDW(c_mid), Conv(c_mid, c_mid, 1))
+    elif box_mode == "dw_rep":
+        b0 = nn.Sequential(RepPDCDW(in_ch), Conv(in_ch, c_mid, 1))
+        b1 = nn.Sequential(RepPDCDW(c_mid), Conv(c_mid, c_mid, 1))
     else:
         b0 = Conv(in_ch, c_mid, 3)
         b1 = Conv(c_mid, c_mid, 3)
