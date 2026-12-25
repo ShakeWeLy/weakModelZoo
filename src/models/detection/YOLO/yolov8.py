@@ -651,7 +651,7 @@ class SKBoxDW(nn.Module):
         return w[:, 0] * y3 + w[:, 1] * y5
 
 
-BOX_MODES = ("std", "half", "dw", "dw_half", "dw_ca", "dw_sk", "dw_rep", "dw_shared")
+BOX_MODES = ("std", "half", "dw", "dw_half", "dw_ca", "dw_sk", "dw_rep", "dw_shared", "dw_shared_rep")
 
 
 def _normalize_box_mode(box_mode: str | None) -> str:
@@ -665,9 +665,14 @@ def _normalize_box_mode(box_mode: str | None) -> str:
     return mode
 
 
-def _build_dw_trunk(in_ch: int, c3: int, mode: str) -> tuple[nn.Sequential, nn.Sequential]:
+def _build_dw_trunk(in_ch: int, c3: int, mode: str, s0_rep: bool = False) -> tuple[nn.Sequential, nn.Sequential]:
     """Build lightweight 2-stage DW+PW trunk (matching W128 cv3), shared by cv3 or cv2/cv3 shared head."""
-    stem0 = MSContextDW(in_ch, dilation=2, include_strip=False) if mode == "dual" else DWConv(in_ch, in_ch, 3)
+    if mode == "dual":
+        stem0: nn.Module = MSContextDW(in_ch, dilation=2, include_strip=False)
+    elif s0_rep:
+        stem0 = RepPDCDW(in_ch)
+    else:
+        stem0 = DWConv(in_ch, in_ch, 3)
     s0_layers: list[nn.Module] = [stem0, Conv(in_ch, c3, 1)]
     if mode in ("lcm", "pdc_lcm"):
         s0_layers.insert(0, DiffLCM(in_ch))
@@ -678,7 +683,7 @@ def _build_dw_trunk(in_ch: int, c3: int, mode: str) -> tuple[nn.Sequential, nn.S
         stem1 = MSContextDW(c3, decoupled=(mode == "dec"))
     elif mode == "rep_ctx":
         stem1 = RepCtxDW(c3)
-    elif mode in ("pdc", "pdc_lcm"):
+    elif s0_rep or mode in ("pdc", "pdc_lcm"):
         stem1 = RepPDCDW(c3)
     else:
         stem1 = DWConv(c3, c3, 3)
@@ -743,11 +748,12 @@ class Detect(nn.Module):
         c2 = max(16, ch[0] // 4, reg_max * 4)
         c2_mid = max(16, c2 // 2) if self.box_mode in ("half", "dw_half") else c2
         c3 = max(ch[0], min(nc, 100), 0 if cls_min_ch is None else int(cls_min_ch))
-        if self.box_mode == "dw_shared":
+        if self.box_mode in ("dw_shared", "dw_shared_rep"):
             if self.task_interact:
-                raise ValueError("box_mode='dw_shared' 已共享 cv2/cv3 主干，不支持再开启 task_interact")
+                raise ValueError(f"box_mode={self.box_mode!r} 已共享 cv2/cv3 主干，不支持再开启 task_interact")
+            s0_rep = self.box_mode == "dw_shared_rep"
             self.cv_share: nn.ModuleList | None = nn.ModuleList(
-                nn.Sequential(*_build_dw_trunk(x, c3, self.cls_context_mode)) for x in ch
+                nn.Sequential(*_build_dw_trunk(x, c3, self.cls_context_mode, s0_rep=s0_rep)) for x in ch
             )
             self.cv2 = nn.ModuleList(nn.Sequential(nn.Conv2d(c3, 4 * reg_max, 1)) for _ in ch)
             self.cv3 = nn.ModuleList(nn.Sequential(nn.Conv2d(c3, nc, 1)) for _ in ch)

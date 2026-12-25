@@ -1,0 +1,46 @@
+# Group J_rep: AELI-YOLO-Base (W128) + cv2/cv3 shared W128 DW trunk with dual RepPDCDW (box_mode = "dw_shared_rep") | seed=42
+# Training: both s0 and s1 use 4-branch RepPDCDW (Vanilla + CDC + APDC + ID) before SiLU.
+# Deploy (fused): folds back to exact same 2-stage DW+PW graph as Group J (zero extra ONNX nodes / latency!).
+#   cv_share: [RepPDCDW(64)+PW1x1(64->128)] -> [RepPDCDW(128)+PW1x1(128->128)]
+#   cv2:      Conv1x1(128->4*reg_max)
+#   cv3:      Conv1x1(128->nc)
+
+[experiments]
+name = "{date}_001_YOLO11s_official_p2_lite5_clsgain_nwd_cv3w128_cv23_shared_rep_seed42_V1"
+description = "{date} | AELI-YOLO-Base (W128) + box_mode=dw_shared_rep (shared W128 RepPDCDW trunk) | seed=42 | Det_Fly | 100 epochs"
+
+[model]
+arch = "yolo11"
+display_name = "YOLO11_official_p2_lite5_clsgain_nwd_cv3w128_cv23_shared_rep"
+
+[model.params]
+variant = "s"
+reg_max = 16
+official = true
+head_mode = "p2"
+stage5_scale = 0.5
+stage5_c3k = false
+cls_min_ch = 128
+box_mode = "dw_shared_rep"
+
+[loss]
+cls = 2.0
+cls_loss = "bce"
+nwd_weight = 0.5
+nwd_c = 12.0
+
+[hyperparameters]
+optimizer = "sgd"
+learning_rate = 0.01
+momentum = 0.937
+weight_decay = 0.0005
+num_epochs = 100
+lr_scheduler = "linear"
+lr_final_factor = 0.01
+warmup_epochs = 3.0
+warmup_bias_lr = 0.1
+warmup_momentum = 0.8
+
+[train]
+seed = 42
+amp = false

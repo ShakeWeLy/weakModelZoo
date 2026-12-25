@@ -97,3 +97,45 @@ def test_dw_shared_rejects_task_interact_and_supports_pdc() -> None:
         fuse_repconv(m_pdc)
         p1, _ = m_pdc(x)
     assert (p0 - p1).abs().max().item() < 1e-4
+
+
+def test_group_j_rep_shared_dual_reppdc_fuse_and_onnx(tmp_path: Path) -> None:
+    cfg_j = build_config("yolo11s_official_p2_lite5_clsgain_nwd_cv3w128_cv23_shared_seed42")
+    cfg_jr = build_config("yolo11s_official_p2_lite5_clsgain_nwd_cv3w128_cv23_shared_rep_seed42")
+    assert cfg_jr["model"]["params"]["box_mode"] == "dw_shared_rep"
+
+    m_j = build_model(cfg_j, nc=1).eval()
+    m_jr = build_model(cfg_jr, nc=1).eval()
+    assert m_jr.detect.cv_share is not None
+    rep_blocks = [mod for mod in m_jr.detect.cv_share[0].modules() if isinstance(mod, RepPDCDW)]
+    assert len(rep_blocks) == 2
+
+    # Train forward + backward
+    m_jr.train()
+    raw = m_jr(torch.rand(1, 3, 160, 160))
+    (raw["scores"].sum() + raw["boxes"].sum()).backward()
+    m_jr.eval()
+
+    # Exact deploy fusion equivalence
+    x = torch.randn(1, 3, 160, 160)
+    with torch.no_grad():
+        p0, _ = m_jr(x)
+        fuse_repconv(m_jr)
+        p1, _ = m_jr(x)
+    assert (p0 - p1).abs().max().item() < 1e-4
+    assert all(mod.deploy is True and mod.rbr_reparam.kernel_size == (3, 3) for mod in rep_blocks)
+    fuse_repconv(m_j)
+
+    onnx = pytest.importorskip("onnx")
+    from export import DecodeOnly, export_onnx
+
+    from collections import Counter
+
+    out_j = tmp_path / "j.onnx"
+    out_jr = tmp_path / "j_rep.onnx"
+    assert export_onnx(DecodeOnly(m_j), torch.rand(1, 3, 640, 640), out_j, opset=17)["checker"] == "ok"
+    assert export_onnx(DecodeOnly(m_jr), torch.rand(1, 3, 640, 640), out_jr, opset=17)["checker"] == "ok"
+    ops_j = Counter(n.op_type for n in onnx.load(str(out_j)).graph.node if n.op_type != "Identity")
+    ops_jr = Counter(n.op_type for n in onnx.load(str(out_jr)).graph.node if n.op_type != "Identity")
+    assert ops_jr == ops_j, f"Op mismatch: {ops_jr} vs {ops_j}"
+
