@@ -1,18 +1,22 @@
 #!/usr/bin/env bash
-# 单变量验证：仅将 A (W128) 的 cv3_s0 从 DW3x3+PW1x1 改为标准 Conv3x3(64->128)+BN+SiLU
-# 目标：直接检验 DW+PW 是否是 <=8px cls_low 特征幅值 ||s0|| 选择性坍塌（cl8/tp8=0.580）的根因。
+# 4 组严格单变量对照：仅修改 A (W128) 的 cv3_s0，检验 DW+PW 选择性幅值坍塌（cl8/tp8=0.580）的根因：
+#   1) Baseline      : 原始 DW3x3+BN+SiLU -> PW1x1+BN+SiLU (已有 A_full s42/43/44，作为锚点)
+#   2) Standard Conv : 普通 Conv3x3(64->128)+BN+SiLU       (cls_s0_mode="std")
+#   3) DW Residual   : SiLU(x + BN(DW3x3(x))) -> PW1x1     (cls_s0_mode="dw_res", 0 额外参数/FLOPs)
+#   4) DW Linear     : BN(DW3x3(x)) -> PW1x1+BN+SiLU       (cls_s0_mode="dw_lin", 去中间 SiLU, 0 额外参数/FLOPs)
 #
-# 末尾自动对比 A_full_s42 vs s0std_full_s42 的：
-#   1) 常规指标：mAP50 / mAP50:95 / P / R / <16px / cls_low / no_response / HN1 / TRT FP16
-#   2) 诊断指标：||P2|| / ||s0|| / ||s1|| / cos(s1, w) / cl8/tp8 幅值保持率 / HN1>=0.25 误检数
+# 末尾自动跑全量 test 诊断，并生成 4 组对比表 runs/cls_s0_ablation_summary_{full,fast}.{md,csv}：
+#   表 1：mAP50 / mAP50:95 / P / R / <16px / FN / cls_low / no_response / FP / 节点 / TRT FP16
+#   表 2：||P2|| / ||s0|| / ||s1|| 的 cl8/tp8 幅值保持率、cos(s1,w)、HN1>=0.25、HN1 p95
 #
 # 用法（仓库根目录）：
-#   # 默认跑 FULL 100ep（RTX 4090 预计约 2.2 小时）：
+#   # 默认一键跑 2/3/4 全部 3 组 FULL 100ep（RTX 4090 约 6.4 小时）：
 #   nohup bash experiments/detection/project2_2612/run_cls_s0_std.sh > /dev/null 2>&1 &
 #   tail -f experiments/detection/project2_2612/runs/cls_s0_std_latest.log
 #
-#   # 可选 fast 试水（约 1 小时）：
-#   FAST=1 nohup bash experiments/detection/project2_2612/run_cls_s0_std.sh > /dev/null 2>&1 &
+#   # 可选开关：
+#   FAST=1 nohup bash experiments/detection/project2_2612/run_cls_s0_std.sh > /dev/null 2>&1 &  # 约 3h
+#   RUN_STD=0 nohup bash experiments/detection/project2_2612/run_cls_s0_std.sh > /dev/null 2>&1 &  # 只跑 3+4
 
 set -u -o pipefail
 
@@ -53,13 +57,17 @@ FAST="${FAST:-0}"
 FORCE="${FORCE:-0}"
 EXPORT_AFTER="${EXPORT_AFTER:-1}"
 RUN_TESTS="${RUN_TESTS:-1}"
+RUN_STD="${RUN_STD:-1}"
+RUN_DW_RES="${RUN_DW_RES:-1}"
+RUN_DW_LIN="${RUN_DW_LIN:-1}"
 
-GRP_S="YOLO11_official_p2_lite5_clsgain_nwd_cv3w128_s0std"
-CFG_S="yolo11s_official_p2_lite5_clsgain_nwd_cv3w128_s0std_seed42"
+PASSED=()
+SKIPPED=()
+FAILED=()
 
 log "============================================================"
-log "cv3_s0=std 单变量验证启动 (PID=$$)"
-log "FAST=$FAST | FORCE=$FORCE | EXPORT_AFTER=$EXPORT_AFTER | RUN_TESTS=$RUN_TESTS"
+log "cv3_s0 四组单变量消融启动 (PID=$$)"
+log "FAST=$FAST | FORCE=$FORCE | EXPORT_AFTER=$EXPORT_AFTER | STD=$RUN_STD DW_RES=$RUN_DW_RES DW_LIN=$RUN_DW_LIN"
 log "DATA_DIR=$DATA_DIR | PYTHON_BIN=$PYTHON_BIN | ORT_PYTHON=$ORT_PYTHON"
 log "============================================================"
 
@@ -72,8 +80,9 @@ if [[ "$RUN_TESTS" == "1" ]] && "$PYTHON_BIN" -c "import pytest" >/dev/null 2>&1
 fi
 
 has_completed_run() {
+  local grp="$1"
   [[ "$FORCE" == "1" ]] && return 1
-  "$PYTHON_BIN" - "$RUNS_ROOT/$GRP_S" "$FAST" << 'PYEOF'
+  "$PYTHON_BIN" - "$RUNS_ROOT/$grp" "$FAST" << 'PYEOF'
 import json, sys
 from pathlib import Path
 d = Path(sys.argv[1])
@@ -93,20 +102,30 @@ sys.exit(1)
 PYEOF
 }
 
-out_dir="$RUNS_ROOT/$GRP_S"
-mkdir -p "$out_dir"
-mlog="$out_dir/run_${TS}.log"
-ln -sfn "run_${TS}.log" "$out_dir/latest.log" 2>/dev/null || true
+run_variant() {
+  local label="$1"
+  local grp="$2"
+  local cfg="$3"
 
-if has_completed_run; then
-  log "[SKIP] $GRP_S (seed=42, fast=$FAST) 已完成"
-else
+  if has_completed_run "$grp"; then
+    log "[SKIP] $label ($grp, seed=42, fast=$FAST) 已完成"
+    SKIPPED+=("$label")
+    return 0
+  fi
+
+  local out_dir="$RUNS_ROOT/$grp"
+  mkdir -p "$out_dir"
+  local mlog="$out_dir/run_${TS}.log"
+  ln -sfn "run_${TS}.log" "$out_dir/latest.log" 2>/dev/null || true
+
+  local before_ts
   before_ts="$(date +%s)"
-  t_args=(-m "$CFG_S" --set "dataset.data_dir=\"$DATA_DIR\"")
+  local t_args=(-m "$cfg" --set "dataset.data_dir=\"$DATA_DIR\"")
   [[ "$FAST" == "1" ]] && t_args+=(--fast)
 
-  log ">>> [START] A_S0_STD ($CFG_S, seed=42, fast=$FAST) -> $mlog"
+  log ">>> [START] $label ($cfg, seed=42, fast=$FAST) -> $mlog"
   if "$PYTHON_BIN" "$PROJ/train.py" "${t_args[@]}" 2>&1 | tee -a "$mlog" >> "$QUEUE_LOG"; then
+    local latest_run
     latest_run="$("$PYTHON_BIN" - "$out_dir" "$before_ts" << 'PYEOF'
 import sys
 from pathlib import Path
@@ -123,15 +142,21 @@ PYEOF
       "$PYTHON_BIN" "$PROJ/export.py" "$latest_run" --checkpoint best --engines fp16 --ort-python "$ORT_PYTHON" 2>&1 | tee -a "$mlog" >> "$QUEUE_LOG" || log "    [WARN] export.py 失败"
       "$PYTHON_BIN" "$PROJ/analyze_export.py" "$latest_run" --checkpoint best --split test --data-dir "$DATA_DIR" --ort-python "$ORT_PYTHON" 2>&1 | tee -a "$mlog" >> "$QUEUE_LOG" || log "    [WARN] analyze_export.py 失败"
     fi
-    log "<<< [DONE]  A_S0_STD"
+    log "<<< [DONE]  $label"
+    PASSED+=("$label")
   else
-    rc=$?
-    log "<<< [FAIL]  A_S0_STD (rc=${rc})"
-    exit "$rc"
+    local rc=$?
+    log "<<< [FAIL]  $label (rc=${rc}) -- 继续执行下一项！"
+    FAILED+=("${label}(rc=${rc})")
   fi
-fi
+}
 
-log "================ 汇总 A (DW+PW) vs A_s0std (Conv3x3) ================"
+GRP_A="YOLO11_official_p2_lite5_clsgain_nwd_cv3w128"
+[[ "$RUN_STD"    == "1" ]] && run_variant "S0_STD"    "${GRP_A}_s0std"   "yolo11s_official_p2_lite5_clsgain_nwd_cv3w128_s0std_seed42"
+[[ "$RUN_DW_RES" == "1" ]] && run_variant "S0_DW_RES" "${GRP_A}_s0dwres" "yolo11s_official_p2_lite5_clsgain_nwd_cv3w128_s0dwres_seed42"
+[[ "$RUN_DW_LIN" == "1" ]] && run_variant "S0_DW_LIN" "${GRP_A}_s0dwlin" "yolo11s_official_p2_lite5_clsgain_nwd_cv3w128_s0dwlin_seed42"
+
+log "================ 汇总 cv3_s0 四组单变量消融 ================"
 "$PYTHON_BIN" - "$ROOT" "$PROJ" "$DATA_DIR" "$FAST" << 'PYEOF' 2>&1 | tee -a "$QUEUE_LOG"
 import csv, json, math, sys
 from pathlib import Path
@@ -228,24 +253,28 @@ def norm_diag(rd: Path):
                     out[g]["cos_w"].append(float(F.cosine_similarity(vs1.unsqueeze(0), w_unit.unsqueeze(0)).item()))
                     out[g]["logit"].append(float(l2d[py, px].item()))
     h0.remove(); h1.remove()
-    hn_ge25 = sum(1.0 / (1.0 + math.exp(-x)) >= 0.25 for x in out["hn1"]["logit"])
+    hn_probs = [1.0 / (1.0 + math.exp(-x)) for x in out["hn1"]["logit"]]
     r_p2 = float(np.median(out["cl8"]["p2"]) / max(np.median(out["tp8"]["p2"]), 1e-6)) if out["cl8"]["p2"] else float("nan")
     r_s0 = float(np.median(out["cl8"]["s0"]) / max(np.median(out["tp8"]["s0"]), 1e-6)) if out["cl8"]["s0"] else float("nan")
     r_s1 = float(np.median(out["cl8"]["s1"]) / max(np.median(out["tp8"]["s1"]), 1e-6)) if out["cl8"]["s1"] else float("nan")
     return {
-        "n_tp8": len(out["tp8"]["p2"]), "n_cl8": len(out["cl8"]["p2"]),
+        "n_cl8": len(out["cl8"]["p2"]),
         "r_p2": r_p2, "r_s0": r_s0, "r_s1": r_s1,
         "cl8_s0": float(np.median(out["cl8"]["s0"])) if out["cl8"]["s0"] else float("nan"),
         "tp8_s0": float(np.median(out["tp8"]["s0"])) if out["tp8"]["s0"] else float("nan"),
-        "hn1_s0": float(np.median(out["hn1"]["s0"])) if out["hn1"]["s0"] else float("nan"),
-        "hn1_ge25": hn_ge25,
-        "hn1_p95": float(np.percentile([1.0/(1.0+math.exp(-x)) for x in out["hn1"]["logit"]], 95)),
+        "cos_tp8": float(np.median(out["tp8"]["cos_w"])) if out["tp8"]["cos_w"] else float("nan"),
+        "cos_cl8": float(np.median(out["cl8"]["cos_w"])) if out["cl8"]["cos_w"] else float("nan"),
+        "cos_hn1": float(np.median(out["hn1"]["cos_w"])) if out["hn1"]["cos_w"] else float("nan"),
+        "hn1_ge25": sum(p >= 0.25 for p in hn_probs),
+        "hn1_p95": float(np.percentile(hn_probs, 95)),
     }
 
 GRP_A = "YOLO11_official_p2_lite5_clsgain_nwd_cv3w128"
 specs = [
-    ("A (cv3_s0 DW+PW)",  GRP_A),
-    ("A_s0std (Conv3x3)", GRP_A + "_s0std"),
+    ("1. Baseline (DW+PW)",     GRP_A),
+    ("2. Standard Conv (3x3)",  GRP_A + "_s0std"),
+    ("3. DW Residual",          GRP_A + "_s0dwres"),
+    ("4. DW Linear (no SiLU)",  GRP_A + "_s0dwlin"),
 ]
 rows = []
 for lbl, grp in specs:
@@ -295,41 +324,46 @@ for lbl, grp in specs:
         "variant": lbl, "params_m": pm, "gflops": gf,
         "val_m50": f"{v['map50']*100:.2f}%", "val_m95": f"{v['map']*100:.2f}%",
         "test_m50": f"{t['map50']*100:.2f}%", "test_m95": f"{t['map']*100:.2f}%",
+        "p_r": f"{t['precision']*100:.2f}/{t['recall']*100:.2f}",
         "tiny_r": tiny, "fn": fd.get("total_fn", "-"), "cls_low": bd.get("cls_low", "-"),
         "no_resp": bd.get("no_response", "-"), "fp_at": fp_at, "nodes": nodes,
         "trt_ms": trt_ms, "trt_fps": trt_fps,
+        "n_cl8": diag.get("n_cl8", "-"),
         "r_p2": f"{diag['r_p2']:.3f}" if diag else "-",
         "r_s0": f"{diag['r_s0']:.3f}" if diag else "-",
         "r_s1": f"{diag['r_s1']:.3f}" if diag else "-",
-        "n_cl8": diag.get("n_cl8", "-"),
+        "cos_w": f"{diag['cos_tp8']:+.3f}/{diag['cos_cl8']:+.3f}/{diag['cos_hn1']:+.3f}" if diag else "-",
         "hn1_ge25": diag.get("hn1_ge25", "-"),
         "hn1_p95": f"{diag['hn1_p95']:.3f}" if diag else "-",
     })
 
 if rows:
     md = [
-        f"# cv3_s0 单变量验证: DW+PW vs 标准 Conv3x3 ({suf}, seed=42)",
+        f"# cv3_s0 四组单变量消融汇总 ({suf}, seed=42)",
         "",
         "## 1. 检测指标与速度",
-        "| 组别 | Params(M) | FLOPs(G) | val m50/m95 | test m50/m95 | `<16px` | FN / `cls_low` / noR | FP | 节点 | TRT FP16 (FPS) |",
-        "|---|---:|---:|---|---|---|---|---:|---:|---|",
+        "| 组别 | Params(M) | FLOPs(G) | val m50/m95 | test m50/m95 | P / R | `<16px` | FN / `cls_low` / noR | FP | 节点 | TRT FP16 (FPS) |",
+        "|---|---:|---:|---|---|---|---|---|---:|---:|---|",
     ]
     for r in rows:
         md.append(
             f"| **{r['variant']}** | {r['params_m']} | {r['gflops']} | {r['val_m50']}/{r['val_m95']} | "
-            f"{r['test_m50']}/{r['test_m95']} | {r['tiny_r']} | {r['fn']} / {r['cls_low']} / {r['no_resp']} | "
+            f"{r['test_m50']}/{r['test_m95']} | {r['p_r']} | {r['tiny_r']} | {r['fn']} / {r['cls_low']} / {r['no_resp']} | "
             f"{r['fp_at']} | {r['nodes']} | {r['trt_ms']} ms ({r['trt_fps']}) |"
         )
     md += [
         "",
-        "## 2. `<=8px` 幅值保持率 (`cl8 / tp8`) 与 `HN1` 误检监控",
-        "| 组别 | `cl8` 数 | `r_P2` | **`r_s0`** | **`r_s1`** | `HN1 ≥ 0.25` | `HN1 p95` |",
-        "|---|---:|---:|---:|---:|---:|---:|",
+        "## 2. `<=8px` 幅值保持率 (`cl8 / tp8`)、方向对齐与 `HN1` 误检监控",
+        "| 组别 | `cl8` 数 | `r_P2` | **`r_s0`** | **`r_s1`** | `cos(s1,w)` (`tp8/cl8/hn1`) | `HN1 ≥ 0.25` | `HN1 p95` |",
+        "|---|---:|---:|---:|---:|---|---:|---:|",
     ]
     for r in rows:
-        md.append(f"| **{r['variant']}** | {r['n_cl8']} | {r['r_p2']} | **{r['r_s0']}** | **{r['r_s1']}** | {r['hn1_ge25']} | {r['hn1_p95']} |")
-    (runs_root / f"cls_s0_std_summary_{suf}.md").write_text("\n".join(md) + "\n", encoding="utf-8")
-    with (runs_root / f"cls_s0_std_summary_{suf}.csv").open("w", newline="", encoding="utf-8-sig") as f:
+        md.append(
+            f"| **{r['variant']}** | {r['n_cl8']} | {r['r_p2']} | **{r['r_s0']}** | **{r['r_s1']}** | "
+            f"{r['cos_w']} | {r['hn1_ge25']} | {r['hn1_p95']} |"
+        )
+    (runs_root / f"cls_s0_ablation_summary_{suf}.md").write_text("\n".join(md) + "\n", encoding="utf-8")
+    with (runs_root / f"cls_s0_ablation_summary_{suf}.csv").open("w", newline="", encoding="utf-8-sig") as f:
         w = csv.DictWriter(f, fieldnames=list(rows[0].keys()))
         w.writeheader()
         w.writerows(rows)
@@ -337,5 +371,6 @@ if rows:
 PYEOF
 
 log "============================================================"
-log "cv3_s0=std 验证结束 | 总日志: $QUEUE_LOG"
+log "结束 | PASSED(${#PASSED[@]}): ${PASSED[*]:-none} | SKIPPED(${#SKIPPED[@]}): ${SKIPPED[*]:-none} | FAILED(${#FAILED[@]}): ${FAILED[*]:-none}"
+log "总日志: $QUEUE_LOG"
 log "============================================================"

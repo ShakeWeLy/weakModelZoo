@@ -1,0 +1,43 @@
+# Single-variable ablation (Arm 4): AELI-YOLO-Base (W128) with linear DW->PW (no SiLU between DW and PW) in cv3_s0
+# cv3_s0: BN(DW3x3(x)) -> PW1x1+BN+SiLU (zero extra params / zero extra FLOPs / -2 ONNX nodes).
+# Everything else matches Group A verbatim.
+
+[experiments]
+name = "{date}_001_YOLO11s_official_p2_lite5_clsgain_nwd_cv3w128_s0dwlin_seed42_V1"
+description = "{date} | AELI-YOLO-Base (W128) + cls_s0_mode=dw_lin (remove SiLU between DW & PW) | seed=42 | Det_Fly | 100 epochs"
+
+[model]
+arch = "yolo11"
+display_name = "YOLO11_official_p2_lite5_clsgain_nwd_cv3w128_s0dwlin"
+
+[model.params]
+variant = "s"
+reg_max = 16
+official = true
+head_mode = "p2"
+stage5_scale = 0.5
+stage5_c3k = false
+cls_min_ch = 128
+cls_s0_mode = "dw_lin"
+
+[loss]
+cls = 2.0
+cls_loss = "bce"
+nwd_weight = 0.5
+nwd_c = 12.0
+
+[hyperparameters]
+optimizer = "sgd"
+learning_rate = 0.01
+momentum = 0.937
+weight_decay = 0.0005
+num_epochs = 100
+lr_scheduler = "linear"
+lr_final_factor = 0.01
+warmup_epochs = 3.0
+warmup_bias_lr = 0.1
+warmup_momentum = 0.8
+
+[train]
+seed = 42
+amp = false
