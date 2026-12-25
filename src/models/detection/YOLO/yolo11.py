@@ -243,6 +243,7 @@ class YOLO11(nn.Module):
         task_interact: bool | str = False,
         cls_context: bool | str = False,
         box_mode: str = "std",
+        cls_s0_mode: str = "dw",
         stage5_scale: float = 1.0,
         stage5_c3k: bool = True,
     ) -> None:
@@ -269,6 +270,7 @@ class YOLO11(nn.Module):
         self.task_interact = task_interact
         self.cls_context = cls_context
         self.box_mode = box_mode
+        self.cls_s0_mode = cls_s0_mode
         self.stage5_scale = stage5_scale
         self.stage5_c3k = stage5_c3k
         if p2_to_p3 and head_mode in ("p2", "p23"):
@@ -306,6 +308,7 @@ class YOLO11(nn.Module):
             task_interact=task_interact,
             cls_context=cls_context,
             box_mode=box_mode,
+            cls_s0_mode=cls_s0_mode,
         )
 
     @property

@@ -665,18 +665,33 @@ def _normalize_box_mode(box_mode: str | None) -> str:
     return mode
 
 
-def _build_dw_trunk(in_ch: int, c3: int, mode: str, s0_rep: bool = False) -> tuple[nn.Sequential, nn.Sequential]:
-    """Build lightweight 2-stage DW+PW trunk (matching W128 cv3), shared by cv3 or cv2/cv3 shared head."""
-    if mode == "dual":
-        stem0: nn.Module = MSContextDW(in_ch, dilation=2, include_strip=False)
-    elif s0_rep:
-        stem0 = RepPDCDW(in_ch)
+def _build_dw_trunk(
+    in_ch: int,
+    c3: int,
+    mode: str,
+    s0_rep: bool = False,
+    s0_std: bool = False,
+) -> tuple[nn.Module, nn.Sequential]:
+    """Build lightweight 2-stage DW+PW trunk (matching W128 cv3), shared by cv3 or cv2/cv3 shared head.
+
+    When ``s0_std=True``, replaces only stage-0 DW3x3+PW1x1 with a standard Conv3x3(in_ch->c3)+BN+SiLU
+    while leaving stage-1 intact (single-variable ablation for DW+PW selective norm suppression).
+    """
+    if s0_std and mode in ("lcm", "pdc_lcm"):
+        s0: nn.Module = nn.Sequential(DiffLCM(in_ch), Conv(in_ch, c3, 3))
+    elif s0_std:
+        s0 = Conv(in_ch, c3, 3)
     else:
-        stem0 = DWConv(in_ch, in_ch, 3)
-    s0_layers: list[nn.Module] = [stem0, Conv(in_ch, c3, 1)]
-    if mode in ("lcm", "pdc_lcm"):
-        s0_layers.insert(0, DiffLCM(in_ch))
-    s0 = nn.Sequential(*s0_layers)
+        if mode == "dual":
+            stem0: nn.Module = MSContextDW(in_ch, dilation=2, include_strip=False)
+        elif s0_rep:
+            stem0 = RepPDCDW(in_ch)
+        else:
+            stem0 = DWConv(in_ch, in_ch, 3)
+        s0_layers: list[nn.Module] = [stem0, Conv(in_ch, c3, 1)]
+        if mode in ("lcm", "pdc_lcm"):
+            s0_layers.insert(0, DiffLCM(in_ch))
+        s0 = nn.Sequential(*s0_layers)
     if mode == "dual":
         stem1: nn.Module = MSContextDW(c3, dilation=3, strip_k=7)
     elif mode in ("v1", "dec", "ca", "ctx_simam"):
@@ -728,6 +743,7 @@ class Detect(nn.Module):
         task_interact: bool | str = False,
         cls_context: bool | str = False,
         box_mode: str = "std",
+        cls_s0_mode: str = "dw",
     ) -> None:
         super().__init__()
         self.nc = nc
@@ -739,6 +755,10 @@ class Detect(nn.Module):
         self.cls_context_mode = _normalize_cls_context_mode(cls_context)
         self.cls_context = self.cls_context_mode != "none"
         self.box_mode = _normalize_box_mode(box_mode)
+        self.cls_s0_mode = str(cls_s0_mode).strip().lower()
+        if self.cls_s0_mode not in ("dw", "std"):
+            raise ValueError(f"未知 cls_s0_mode: {cls_s0_mode}（可选 'dw' / 'std'）")
+        s0_std = self.cls_s0_mode == "std"
         if len(strides) != self.nl:
             raise ValueError("ch / strides 尺度数需一致")
         if cls_min_ch is not None and int(cls_min_ch) <= 0:
@@ -753,7 +773,7 @@ class Detect(nn.Module):
                 raise ValueError(f"box_mode={self.box_mode!r} 已共享 cv2/cv3 主干，不支持再开启 task_interact")
             s0_rep = self.box_mode == "dw_shared_rep"
             self.cv_share: nn.ModuleList | None = nn.ModuleList(
-                nn.Sequential(*_build_dw_trunk(x, c3, self.cls_context_mode, s0_rep=s0_rep)) for x in ch
+                nn.Sequential(*_build_dw_trunk(x, c3, self.cls_context_mode, s0_rep=s0_rep, s0_std=s0_std)) for x in ch
             )
             self.cv2 = nn.ModuleList(nn.Sequential(nn.Conv2d(c3, 4 * reg_max, 1)) for _ in ch)
             self.cv3 = nn.ModuleList(nn.Sequential(nn.Conv2d(c3, nc, 1)) for _ in ch)
@@ -765,7 +785,7 @@ class Detect(nn.Module):
             )
             if dw_cls:
                 self.cv3 = nn.ModuleList(
-                    nn.Sequential(*_build_dw_trunk(x, c3, self.cls_context_mode), nn.Conv2d(c3, nc, 1))
+                    nn.Sequential(*_build_dw_trunk(x, c3, self.cls_context_mode, s0_std=s0_std), nn.Conv2d(c3, nc, 1))
                     for x in ch
                 )
             else:
