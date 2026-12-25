@@ -51,6 +51,7 @@ def test_boxdw_rep_extra_seed_configs(cfg_name: str, expected_seed: int, expecte
         ("yolo11s_official_p2_lite5_clsgain_nwd_cv3w128_boxdw_rep_lcm_seed42", False, True, False),
         ("yolo11s_official_p2_lite5_clsgain_nwd_cv3w128_boxdw_rep_pdc_lcm_seed42", True, True, False),
         ("yolo11s_official_p2_lite5_clsgain_nwd_cv3w128_boxdw_rep_set_hbs_seed42", False, False, True),
+        ("yolo11s_official_p2_lite5_clsgain_nwd_cv3w128_boxdw_rep_pdc_set_hbs_seed42", True, False, True),
     ],
 )
 def test_boxdw_rep_combo_build_backward_fuse_and_onnx(
