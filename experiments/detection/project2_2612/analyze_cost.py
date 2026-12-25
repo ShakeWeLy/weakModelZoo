@@ -160,6 +160,7 @@ STATIC_SUBMODULE_SPECS_AFTER_C2PSA: tuple[tuple[str, str, str, str], ...] = (
     ("Neck/c3k2_n5.m.0 (Bottleneck)", "neck.c3k2_n5.m.0", "block", "neck.c3k2_n5"),
     ("Neck/c3k2_n5.cv2", "neck.c3k2_n5.cv2", "leaf", "neck.c3k2_n5"),
     # ---- Detect Head (Task-Aligned DFL) ----
+    ("Detect/cv_share (Shared box+cls DW trunk)", "detect.cv_share", "substage", "detect"),
     ("Detect/cv2 (Box branch all scales)", "detect.cv2", "substage", "detect"),
     ("Detect/cv3 (Cls branch all scales)", "detect.cv3", "substage", "detect"),
     ("Detect/interact (TaskInteract)", "detect.interact", "substage", "detect"),

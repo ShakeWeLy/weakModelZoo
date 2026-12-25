@@ -651,7 +651,7 @@ class SKBoxDW(nn.Module):
         return w[:, 0] * y3 + w[:, 1] * y5
 
 
-BOX_MODES = ("std", "half", "dw", "dw_half", "dw_ca", "dw_sk", "dw_rep")
+BOX_MODES = ("std", "half", "dw", "dw_half", "dw_ca", "dw_sk", "dw_rep", "dw_shared")
 
 
 def _normalize_box_mode(box_mode: str | None) -> str:
@@ -663,6 +663,31 @@ def _normalize_box_mode(box_mode: str | None) -> str:
     if mode not in BOX_MODES:
         raise ValueError(f"未知 box_mode: {box_mode}（可选 {', '.join(BOX_MODES)}）")
     return mode
+
+
+def _build_dw_trunk(in_ch: int, c3: int, mode: str) -> tuple[nn.Sequential, nn.Sequential]:
+    """Build lightweight 2-stage DW+PW trunk (matching W128 cv3), shared by cv3 or cv2/cv3 shared head."""
+    stem0 = MSContextDW(in_ch, dilation=2, include_strip=False) if mode == "dual" else DWConv(in_ch, in_ch, 3)
+    s0_layers: list[nn.Module] = [stem0, Conv(in_ch, c3, 1)]
+    if mode in ("lcm", "pdc_lcm"):
+        s0_layers.insert(0, DiffLCM(in_ch))
+    s0 = nn.Sequential(*s0_layers)
+    if mode == "dual":
+        stem1: nn.Module = MSContextDW(c3, dilation=3, strip_k=7)
+    elif mode in ("v1", "dec", "ca", "ctx_simam"):
+        stem1 = MSContextDW(c3, decoupled=(mode == "dec"))
+    elif mode == "rep_ctx":
+        stem1 = RepCtxDW(c3)
+    elif mode in ("pdc", "pdc_lcm"):
+        stem1 = RepPDCDW(c3)
+    else:
+        stem1 = DWConv(c3, c3, 3)
+    s1_layers: list[nn.Module] = [stem1, Conv(c3, c3, 1)]
+    if mode in ("ca", "ca_only"):
+        s1_layers.append(CoordAtt(c3))
+    elif mode in ("ctx_simam", "simam"):
+        s1_layers.append(SimAM())
+    return s0, nn.Sequential(*s1_layers)
 
 
 def _build_cv2_branch(in_ch: int, c_mid: int, reg_max: int, box_mode: str) -> nn.Sequential:
@@ -718,53 +743,43 @@ class Detect(nn.Module):
         c2 = max(16, ch[0] // 4, reg_max * 4)
         c2_mid = max(16, c2 // 2) if self.box_mode in ("half", "dw_half") else c2
         c3 = max(ch[0], min(nc, 100), 0 if cls_min_ch is None else int(cls_min_ch))
-        self.cv2 = nn.ModuleList(
-            _build_cv2_branch(x, c2_mid, reg_max, self.box_mode) for x in ch
-        )
-        if dw_cls:
-            mode = self.cls_context_mode
-            cv3_list = []
-            for x in ch:
-                stem0 = MSContextDW(x, dilation=2, include_strip=False) if mode == "dual" else DWConv(x, x, 3)
-                s0_layers: list[nn.Module] = [stem0, Conv(x, c3, 1)]
-                if mode in ("lcm", "pdc_lcm"):
-                    s0_layers.insert(0, DiffLCM(x))
-                s0 = nn.Sequential(*s0_layers)
-                if mode == "dual":
-                    stem1: nn.Module = MSContextDW(c3, dilation=3, strip_k=7)
-                elif mode in ("v1", "dec", "ca", "ctx_simam"):
-                    stem1 = MSContextDW(c3, decoupled=(mode == "dec"))
-                elif mode == "rep_ctx":
-                    stem1 = RepCtxDW(c3)
-                elif mode in ("pdc", "pdc_lcm"):
-                    stem1 = RepPDCDW(c3)
-                else:
-                    stem1 = DWConv(c3, c3, 3)
-                s1_layers: list[nn.Module] = [stem1, Conv(c3, c3, 1)]
-                if mode in ("ca", "ca_only"):
-                    s1_layers.append(CoordAtt(c3))
-                elif mode in ("ctx_simam", "simam"):
-                    s1_layers.append(SimAM())
-                cv3_list.append(nn.Sequential(s0, nn.Sequential(*s1_layers), nn.Conv2d(c3, nc, 1)))
-            self.cv3 = nn.ModuleList(cv3_list)
+        if self.box_mode == "dw_shared":
+            if self.task_interact:
+                raise ValueError("box_mode='dw_shared' 已共享 cv2/cv3 主干，不支持再开启 task_interact")
+            self.cv_share: nn.ModuleList | None = nn.ModuleList(
+                nn.Sequential(*_build_dw_trunk(x, c3, self.cls_context_mode)) for x in ch
+            )
+            self.cv2 = nn.ModuleList(nn.Sequential(nn.Conv2d(c3, 4 * reg_max, 1)) for _ in ch)
+            self.cv3 = nn.ModuleList(nn.Sequential(nn.Conv2d(c3, nc, 1)) for _ in ch)
+            self.interact: nn.ModuleList | None = None
         else:
-            self.cv3 = nn.ModuleList(
-                nn.Sequential(
-                    Conv(x, c3, 3),
-                    MSContextDW(c3, decoupled=self.cls_context_mode == "dec") if self.cls_context else Conv(c3, c3, 3),
-                    nn.Conv2d(c3, nc, 1),
+            self.cv_share = None
+            self.cv2 = nn.ModuleList(
+                _build_cv2_branch(x, c2_mid, reg_max, self.box_mode) for x in ch
+            )
+            if dw_cls:
+                self.cv3 = nn.ModuleList(
+                    nn.Sequential(*_build_dw_trunk(x, c3, self.cls_context_mode), nn.Conv2d(c3, nc, 1))
+                    for x in ch
                 )
-                for x in ch
-            )
-        if self.task_interact_mode == "detach":
-            self.interact: nn.ModuleList | None = nn.ModuleList(
-                TaskInteractBlock(c2_mid, c3, detach_box=True, use_channel_mod=False, init_gamma=0.02)
-                for _ in ch
-            )
-        elif self.task_interact_mode == "v1":
-            self.interact = nn.ModuleList(TaskInteractBlock(c2_mid, c3) for _ in ch)
-        else:
-            self.interact = None
+            else:
+                self.cv3 = nn.ModuleList(
+                    nn.Sequential(
+                        Conv(x, c3, 3),
+                        MSContextDW(c3, decoupled=self.cls_context_mode == "dec") if self.cls_context else Conv(c3, c3, 3),
+                        nn.Conv2d(c3, nc, 1),
+                    )
+                    for x in ch
+                )
+            if self.task_interact_mode == "detach":
+                self.interact = nn.ModuleList(
+                    TaskInteractBlock(c2_mid, c3, detach_box=True, use_channel_mod=False, init_gamma=0.02)
+                    for _ in ch
+                )
+            elif self.task_interact_mode == "v1":
+                self.interact = nn.ModuleList(TaskInteractBlock(c2_mid, c3) for _ in ch)
+            else:
+                self.interact = None
         self.dfl = DFL(reg_max) if reg_max > 1 else nn.Identity()
         self._init_biases()
 
@@ -775,7 +790,16 @@ class Detect(nn.Module):
 
     def forward(self, x: list[torch.Tensor]):
         bs = x[0].shape[0]
-        if self.interact is not None:
+        if self.cv_share is not None:
+            box_list = []
+            cls_list = []
+            for i in range(self.nl):
+                fs = self.cv_share[i](x[i])
+                box_list.append(self.cv2[i](fs).view(bs, 4 * self.reg_max, -1))
+                cls_list.append(self.cv3[i](fs).view(bs, self.nc, -1))
+            boxes = torch.cat(box_list, dim=-1)
+            scores = torch.cat(cls_list, dim=-1)
+        elif self.interact is not None:
             box_list = []
             cls_list = []
             for i in range(self.nl):
