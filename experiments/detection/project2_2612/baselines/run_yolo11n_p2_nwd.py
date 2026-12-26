@@ -1,0 +1,479 @@
+#!/usr/bin/env python3
+"""Train Ultralytics YOLO11n-P2 with exact (1 - w)*CIoU + w*NWD loss parity.
+
+Matches src/models/detection/YOLO/box.py (bbox_nwd), tal.py, and yolov8_loss.py:
+- TAL assigner metric: (1 - w) * CIoU + w * NWD(pixel_xyxy, constant=C)
+- BboxLoss regression similarity: (1 - w) * CIoU + w * NWD(pixel_xyxy, constant=C)
+- Keeps Ultralytics default cls=0.5, box=7.5, dfl=1.5 unless explicitly overridden.
+- Runs a mandatory preflight self-test on the live criterion before epoch 1 so any
+  Ultralytics API mismatch fails loudly in ~2s rather than silently running pure CIoU.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+import time
+import types
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+import torch
+
+ROOT = Path(__file__).resolve().parents[4]
+PROJECT_DIR = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+if str(PROJECT_DIR) not in sys.path:
+    sys.path.insert(0, str(PROJECT_DIR))
+
+from baselines.run_external_baselines import (  # noqa: E402
+    _bench_pt_module,
+    _try_export_ultralytics_trt,
+    _write_ultralytics_data_yaml,
+    evaluate_det_predictions,
+)
+from trainer import resolve_device  # noqa: E402
+from trainer.data import YoloDetDataset, load_dataset_meta  # noqa: E402
+from src.models.detection.YOLO.box import xywh2xyxy  # noqa: E402
+
+
+def bbox_nwd_xyxy(
+    box1: torch.Tensor,
+    box2: torch.Tensor,
+    *,
+    constant: float = 12.0,
+    eps: float = 1e-7,
+) -> torch.Tensor:
+    """Normalized Wasserstein Distance in pixel xyxy space -> (..., 1) in (0, 1]."""
+    if constant <= 0:
+        raise ValueError(f"NWD constant must be > 0, got {constant}")
+    b1 = box1.float()
+    b2 = box2.float()
+    b1_x1, b1_y1, b1_x2, b1_y2 = b1.chunk(4, -1)
+    b2_x1, b2_y1, b2_x2, b2_y2 = b2.chunk(4, -1)
+    cx1, cy1 = (b1_x1 + b1_x2) * 0.5, (b1_y1 + b1_y2) * 0.5
+    w1, h1 = (b1_x2 - b1_x1).clamp(min=0), (b1_y2 - b1_y1).clamp(min=0)
+    cx2, cy2 = (b2_x1 + b2_x2) * 0.5, (b2_y1 + b2_y2) * 0.5
+    w2, h2 = (b2_x2 - b2_x1).clamp(min=0), (b2_y2 - b2_y1).clamp(min=0)
+    w2_sq = (cx1 - cx2) ** 2 + (cy1 - cy2) ** 2 + ((w1 - w2) ** 2 + (h1 - h2) ** 2) * 0.25
+    return torch.exp(-torch.sqrt(w2_sq + eps) / float(constant))
+
+
+def patch_v8_detection_loss_nwd(
+    criterion: Any,
+    *,
+    loss_mod: Any,
+    tal_mod: Any,
+    nwd_weight: float = 0.5,
+    nwd_c: float = 12.0,
+) -> dict[str, int]:
+    """Patch a live v8DetectionLoss instance with scoped CIoU+NWD blending.
+
+    Returns a mutable stats dict counting TAL and box NWD invocations so preflight
+    and training logs can verify both paths are genuinely active.
+    """
+    if not (0.0 <= nwd_weight <= 1.0):
+        raise ValueError(f"nwd_weight must be in [0, 1], got {nwd_weight}")
+    if getattr(criterion, "_nwd_patched", False):
+        return criterion._nwd_stats
+
+    if not hasattr(loss_mod, "make_anchors"):
+        raise RuntimeError(f"loss module {loss_mod!r} missing make_anchors")
+    if not hasattr(loss_mod, "bbox_iou"):
+        raise RuntimeError(f"loss module {loss_mod!r} missing bbox_iou")
+    if not hasattr(criterion, "assigner") or not hasattr(criterion, "bbox_loss"):
+        raise RuntimeError(f"criterion {type(criterion).__name__} missing assigner or bbox_loss")
+
+    w = float(nwd_weight)
+    c = float(nwd_c)
+    stats: dict[str, int] = {"tal_calls": 0, "box_calls": 0, "scale_checked": 0}
+    state: dict[str, Any] = {"stride_tensor": None}
+
+    # --- 1) Patch TAL assigner similarity (pixel xyxy) ---
+    assigner = criterion.assigner
+    if hasattr(assigner, "iou_calculation"):
+        orig_iou_calc = assigner.iou_calculation
+
+        def _nwd_iou_calc(gt_bboxes: torch.Tensor, pd_bboxes: torch.Tensor, *a: Any, **kw: Any) -> torch.Tensor:
+            orig = orig_iou_calc(gt_bboxes, pd_bboxes, *a, **kw)
+            if w <= 0.0 or gt_bboxes.numel() == 0:
+                return orig
+            if not stats["scale_checked"] and gt_bboxes.numel() > 0:
+                gt_max = float(gt_bboxes.detach().max().item())
+                if gt_max <= 1.5:
+                    raise RuntimeError(
+                        f"TAL gt_bboxes max={gt_max:.4f} looks normalized rather than pixel coordinates!"
+                    )
+                stats["scale_checked"] = 1
+            nwd = bbox_nwd_xyxy(gt_bboxes, pd_bboxes, constant=c)
+            if nwd.shape != orig.shape:
+                nwd = nwd.view_as(orig)
+            stats["tal_calls"] += 1
+            return ((1.0 - w) * orig.float() + w * nwd.clamp(min=0.0)).to(orig.dtype)
+
+        assigner.iou_calculation = _nwd_iou_calc
+    else:
+        if not hasattr(tal_mod, "bbox_iou"):
+            raise RuntimeError(f"tal module {tal_mod!r} missing bbox_iou and assigner lacks iou_calculation")
+        orig_get_box_metrics = assigner.get_box_metrics
+
+        def _nwd_get_box_metrics(self_a: Any, *a: Any, **kw: Any) -> Any:
+            saved_iou = tal_mod.bbox_iou
+
+            def _wrapped_tal_iou(b1: torch.Tensor, b2: torch.Tensor, *ia: Any, **ikw: Any) -> torch.Tensor:
+                orig = saved_iou(b1, b2, *ia, **ikw)
+                if w <= 0.0 or b1.numel() == 0:
+                    return orig
+                nwd = bbox_nwd_xyxy(b1, b2, constant=c)
+                if nwd.shape != orig.shape:
+                    nwd = nwd.view_as(orig)
+                stats["tal_calls"] += 1
+                return ((1.0 - w) * orig.float() + w * nwd.clamp(min=0.0)).to(orig.dtype)
+
+            tal_mod.bbox_iou = _wrapped_tal_iou
+            try:
+                return orig_get_box_metrics(*a, **kw)
+            finally:
+                tal_mod.bbox_iou = saved_iou
+
+        assigner.get_box_metrics = types.MethodType(_nwd_get_box_metrics, assigner)
+
+    # --- 2) Patch BboxLoss similarity using captured stride_tensor (grid -> pixel xyxy) ---
+    orig_bbox_forward = criterion.bbox_loss.forward
+
+    def _nwd_bbox_forward(
+        pred_dist: torch.Tensor,
+        pred_bboxes: torch.Tensor,
+        anchor_points: torch.Tensor,
+        target_bboxes: torch.Tensor,
+        target_scores: torch.Tensor,
+        target_scores_sum: torch.Tensor,
+        fg_mask: torch.Tensor,
+        *a: Any,
+        **kw: Any,
+    ) -> Any:
+        st = state["stride_tensor"]
+        if w <= 0.0 or st is None or not bool(fg_mask.any().item()):
+            return orig_bbox_forward(
+                pred_dist, pred_bboxes, anchor_points, target_bboxes, target_scores, target_scores_sum, fg_mask, *a, **kw
+            )
+        st_fg = st.unsqueeze(0).expand(pred_bboxes.shape[0], -1, -1)[fg_mask].to(pred_bboxes.device).float()
+        saved_box_iou = loss_mod.bbox_iou
+
+        def _wrapped_box_iou(b1: torch.Tensor, b2: torch.Tensor, *ia: Any, **ikw: Any) -> torch.Tensor:
+            orig = saved_box_iou(b1, b2, *ia, **ikw)
+            if b1.shape[0] != st_fg.shape[0] or b1.shape[-1] != 4:
+                raise RuntimeError(
+                    f"Unexpected bbox_iou shape in BboxLoss: b1={tuple(b1.shape)}, st_fg={tuple(st_fg.shape)}"
+                )
+            nwd = bbox_nwd_xyxy(b1.float() * st_fg, b2.float() * st_fg, constant=c)
+            if nwd.shape != orig.shape:
+                nwd = nwd.view_as(orig)
+            stats["box_calls"] += 1
+            return ((1.0 - w) * orig.float() + w * nwd).to(orig.dtype)
+
+        loss_mod.bbox_iou = _wrapped_box_iou
+        try:
+            return orig_bbox_forward(
+                pred_dist, pred_bboxes, anchor_points, target_bboxes, target_scores, target_scores_sum, fg_mask, *a, **kw
+            )
+        finally:
+            loss_mod.bbox_iou = saved_box_iou
+
+    base_cls = type(criterion)
+
+    class _NWDPatchedCriterion(base_cls):  # type: ignore[misc,valid-type]
+        def __call__(self, preds: Any, batch: Any) -> Any:
+            saved_ma = loss_mod.make_anchors
+
+            def _capturing_ma(*ma_a: Any, **ma_kw: Any) -> Any:
+                ap, st = saved_ma(*ma_a, **ma_kw)
+                state["stride_tensor"] = st.detach()
+                return ap, st
+
+            loss_mod.make_anchors = _capturing_ma
+            try:
+                return super().__call__(preds, batch)
+            finally:
+                loss_mod.make_anchors = saved_ma
+                state["stride_tensor"] = None
+
+    criterion.bbox_loss.forward = _nwd_bbox_forward
+    criterion.__class__ = _NWDPatchedCriterion
+    criterion._nwd_patched = True
+    criterion._nwd_stats = stats
+    return stats
+
+
+def preflight_verify_nwd(model: torch.nn.Module, loss_cls: Any, loss_mod: Any, tal_mod: Any, nwd_weight: float, nwd_c: float) -> None:
+    """Verify patched NWD loss on a tiny synthetic batch before starting training."""
+    dev = next(model.parameters()).device
+    was_training = model.training
+    model.train()
+    try:
+        x = torch.randn(2, 3, 128, 128, device=dev)
+        # Small 8x8 px target in normalized xywh (0.5, 0.5, 8/128, 8/128)
+        batch = {
+            "img": x,
+            "batch_idx": torch.tensor([0, 1], device=dev, dtype=torch.float32),
+            "cls": torch.tensor([[0.0], [0.0]], device=dev, dtype=torch.float32),
+            "bboxes": torch.tensor(
+                [[0.5, 0.5, 8.0 / 128.0, 8.0 / 128.0], [0.3, 0.6, 6.0 / 128.0, 6.0 / 128.0]],
+                device=dev,
+                dtype=torch.float32,
+            ),
+        }
+        preds = model(x)
+        crit_ref = loss_cls(model)
+        l_ref, items_ref = crit_ref(preds, batch)
+
+        crit_zero = loss_cls(model)
+        patch_v8_detection_loss_nwd(crit_zero, loss_mod=loss_mod, tal_mod=tal_mod, nwd_weight=0.0, nwd_c=nwd_c)
+        l_zero, items_zero = crit_zero(preds, batch)
+        diff_zero = float((items_ref - items_zero).abs().max().item())
+        if diff_zero > 1e-5:
+            raise RuntimeError(f"NWD preflight failed: w=0.0 differs from vanilla by {diff_zero:.3e}")
+
+        crit_nwd = loss_cls(model)
+        stats = patch_v8_detection_loss_nwd(
+            crit_nwd, loss_mod=loss_mod, tal_mod=tal_mod, nwd_weight=nwd_weight, nwd_c=nwd_c
+        )
+        l_nwd, items_nwd = crit_nwd(preds, batch)
+        loss_scalar = l_nwd.sum()
+        if not torch.isfinite(loss_scalar):
+            raise RuntimeError(f"NWD preflight produced non-finite loss: {items_nwd}")
+        if stats["tal_calls"] <= 0 or stats["box_calls"] <= 0:
+            raise RuntimeError(f"NWD preflight hooks were not triggered: stats={stats}")
+        box_diff = float((items_nwd[0] - items_ref[0]).abs().item())
+        if nwd_weight > 0.0 and box_diff <= 1e-6:
+            raise RuntimeError(
+                f"NWD preflight failed: box loss unchanged (ref={items_ref[0].item():.5f}, nwd={items_nwd[0].item():.5f})"
+            )
+        loss_scalar.backward()
+        model.zero_grad(set_to_none=True)
+        print(
+            f"[NWD preflight OK] w={nwd_weight} C={nwd_c} | tal_calls={stats['tal_calls']} box_calls={stats['box_calls']} "
+            f"| w=0 diff={diff_zero:.2e} | box CIoU={items_ref[0].item():.4f} -> CIoU+NWD={items_nwd[0].item():.4f}",
+            flush=True,
+        )
+    finally:
+        model.train(was_training)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Train Ultralytics YOLO11n-P2 with CIoU+NWD loss")
+    parser.add_argument("--model", required=True, help="Output folder name under baselines/external/")
+    parser.add_argument("--ultralytics-spec", required=True, help="Path to yolo11n-p2 YAML spec")
+    parser.add_argument("--data-dir", default="data/Det_Fly")
+    parser.add_argument("--out-root", default=str(PROJECT_DIR / "baselines" / "external"))
+    parser.add_argument("--img-size", type=int, default=640)
+    parser.add_argument("--epochs", type=int, default=100)
+    parser.add_argument("--batch-size", type=int, default=16)
+    parser.add_argument("--num-workers", type=int, default=8)
+    parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--lr", type=float, default=0.01)
+    parser.add_argument("--nwd-weight", type=float, default=0.5)
+    parser.add_argument("--nwd-c", type=float, default=12.0)
+    parser.add_argument("--cls-gain", type=float, default=None)
+    parser.add_argument("--box-gain", type=float, default=None)
+    parser.add_argument("--dfl-gain", type=float, default=None)
+    parser.add_argument("--close-mosaic", type=int, default=10)
+    parser.add_argument("--amp", action="store_true")
+    parser.add_argument("--fast", action="store_true")
+    parser.add_argument("--export-trt", action="store_true")
+    parser.add_argument("--latency-warmup", type=int, default=20)
+    parser.add_argument("--latency-runs", type=int, default=100)
+    parser.add_argument("--device", default=None)
+    parser.add_argument("--name", default=None)
+    args = parser.parse_args()
+
+    from ultralytics import YOLO
+    from ultralytics.models.yolo.detect import DetectionTrainer
+    import ultralytics.utils.loss as ul_loss
+    import ultralytics.utils.tal as ul_tal
+
+    data_dir = (ROOT / args.data_dir).resolve() if not Path(args.data_dir).is_absolute() else Path(args.data_dir).resolve()
+    nc, names = load_dataset_meta(data_dir)
+    device = resolve_device(args.device)
+    out_group = Path(args.out_root).resolve() / args.model
+    out_group.mkdir(parents=True, exist_ok=True)
+    today = datetime.now().strftime("%Y-%m-%d")
+    fast_tag = "_fast" if args.fast else ""
+    run_name = args.name or f"{today}_001_{args.model}_scratch_seed{args.seed}{fast_tag}_V1"
+    run_dir = out_group / run_name
+    run_dir.mkdir(parents=True, exist_ok=True)
+    data_yaml_p = _write_ultralytics_data_yaml(run_dir, data_dir, nc, names)
+
+    nwd_weight = float(args.nwd_weight)
+    nwd_c = float(args.nwd_c)
+
+    class NWDDetectionTrainer(DetectionTrainer):
+        def get_model(self, cfg=None, weights=None, verbose=True):
+            m = super().get_model(cfg=cfg, weights=weights, verbose=verbose)
+            orig_init_crit = m.init_criterion
+            live_stats: list[dict[str, int]] = []
+
+            def _init_nwd_criterion():
+                crit = orig_init_crit()
+                st = patch_v8_detection_loss_nwd(
+                    crit, loss_mod=ul_loss, tal_mod=ul_tal, nwd_weight=nwd_weight, nwd_c=nwd_c
+                )
+                live_stats.append(st)
+                print(
+                    f"[NWD hook attached] w={nwd_weight} C={nwd_c} criterion={type(crit).__name__}",
+                    flush=True,
+                )
+                return crit
+
+            m.init_criterion = _init_nwd_criterion
+            m._nwd_live_stats = live_stats
+            return m
+
+    spec = str(Path(args.ultralytics_spec).resolve())
+    probe = YOLO(spec)
+    init_params = sum(p.numel() for p in probe.model.parameters())
+    print(
+        f"=== [Ultralytics YOLO{'+NWD' if nwd_weight > 0 else ''}] model={args.model} spec={spec} "
+        f"init_params={init_params:,} ({init_params/1e6:.3f}M) nwd_w={nwd_weight} nwd_c={nwd_c} "
+        f"ep={args.epochs} fast={args.fast} ===",
+        flush=True,
+    )
+    if nwd_weight > 0.0:
+        preflight_verify_nwd(
+            probe.model.to(device), ul_loss.v8DetectionLoss, ul_loss, ul_tal, nwd_weight=nwd_weight, nwd_c=nwd_c
+        )
+    del probe
+
+    train_kwargs: dict[str, Any] = {
+        "model": spec,
+        "data": str(data_yaml_p),
+        "epochs": int(args.epochs),
+        "imgsz": int(args.img_size),
+        "batch": int(args.batch_size),
+        "seed": int(args.seed),
+        "workers": int(args.num_workers),
+        "device": 0 if device.type == "cuda" else "cpu",
+        "optimizer": "SGD",
+        "lr0": float(args.lr),
+        "lrf": 0.01,
+        "momentum": 0.937,
+        "weight_decay": 0.0005,
+        "warmup_epochs": 3.0,
+        "mosaic": 1.0,
+        "close_mosaic": int(args.close_mosaic),
+        "fliplr": 0.5,
+        "hsv_h": 0.0,
+        "hsv_s": 0.0,
+        "hsv_v": 0.0,
+        "project": str(run_dir),
+        "name": "ultralytics_train",
+        "exist_ok": True,
+        "fraction": 0.2 if args.fast else 1.0,
+        "amp": bool(args.amp),
+        "verbose": True,
+    }
+    if args.cls_gain is not None:
+        train_kwargs["cls"] = float(args.cls_gain)
+    if args.box_gain is not None:
+        train_kwargs["box"] = float(args.box_gain)
+    if args.dfl_gain is not None:
+        train_kwargs["dfl"] = float(args.dfl_gain)
+
+    total_tal = total_box = 0
+    if nwd_weight > 0.0:
+        trainer = NWDDetectionTrainer(overrides=train_kwargs)
+        trainer.train()
+        live_stats = getattr(trainer.model, "_nwd_live_stats", [])
+        total_tal = sum(s.get("tal_calls", 0) for s in live_stats)
+        total_box = sum(s.get("box_calls", 0) for s in live_stats)
+        print(f"[NWD train verified] total_tal_calls={total_tal:,} total_box_calls={total_box:,}", flush=True)
+        if total_tal == 0 or total_box == 0:
+            raise RuntimeError(f"Training completed without triggering NWD hooks! tal={total_tal} box={total_box}")
+    else:
+        vanilla_kwargs = {k: v for k, v in train_kwargs.items() if k != "model"}
+        YOLO(spec).train(**vanilla_kwargs)
+
+    best_pt = run_dir / "ultralytics_train" / "weights" / "best.pt"
+    if not best_pt.is_file():
+        best_pt = run_dir / "ultralytics_train" / "weights" / "last.pt"
+    eval_model = YOLO(str(best_pt))
+
+    def _collect_split(split_name: str, iou_thres: float = 0.6):
+        ds = YoloDetDataset(data_dir / "images" / split_name, data_dir / "labels" / split_name, int(args.img_size), train=False)
+        n = len(ds)
+        eval_bs = max(1, min(int(args.batch_size), 32))
+        recs = []
+        dev_arg = 0 if device.type == "cuda" else "cpu"
+        t0 = time.perf_counter()
+        for start in range(0, n, eval_bs):
+            end = min(n, start + eval_bs)
+            imgs_bgr, lbls = [], []
+            for idx in range(start, end):
+                im_u8, lbl = ds[idx]
+                imgs_bgr.append(im_u8.permute(1, 2, 0).numpy()[:, :, ::-1].copy())
+                lbls.append(lbl)
+            results = eval_model.predict(
+                source=imgs_bgr, imgsz=int(args.img_size), conf=0.001, iou=iou_thres,
+                max_det=300, batch=len(imgs_bgr), device=dev_arg, verbose=False,
+            )
+            for res, lbl in zip(results, lbls):
+                if res.boxes is not None and len(res.boxes) > 0:
+                    det = torch.cat(
+                        [res.boxes.xyxy.detach().cpu(), res.boxes.conf.detach().cpu().unsqueeze(1), res.boxes.cls.detach().cpu().unsqueeze(1)],
+                        dim=1,
+                    )
+                else:
+                    det = torch.zeros((0, 6), dtype=torch.float32)
+                gt_b = xywh2xyxy(lbl[:, 1:5]) * float(args.img_size) if lbl.numel() > 0 else torch.zeros((0, 4))
+                gt_c = lbl[:, 0] if lbl.numel() > 0 else torch.zeros((0,))
+                recs.append((det, gt_b, gt_c))
+        print(f"  [eval:{split_name}] {n} imgs done in {time.perf_counter()-t0:.1f}s", flush=True)
+        return recs
+
+    val_res = evaluate_det_predictions(_collect_split("val"), names)
+    test_res = evaluate_det_predictions(_collect_split("test"), names)
+    cost = _bench_pt_module(
+        eval_model.model, int(args.img_size), device, warmup=args.latency_warmup, runs=args.latency_runs, do_fuse=True
+    )
+    export_info = (
+        _try_export_ultralytics_trt(best_pt, int(args.img_size), device, warmup=args.latency_warmup, runs=args.latency_runs)
+        if args.export_trt
+        else {}
+    )
+    summary = {
+        "framework": "ultralytics_yolo_nwd" if nwd_weight > 0.0 else "ultralytics_yolo",
+        "model": args.model,
+        "spec": spec,
+        "init_mode": "scratch",
+        "nwd_weight": nwd_weight,
+        "nwd_c": nwd_c,
+        "nwd_calls": {"tal": total_tal, "box": total_box},
+        "cls_gain": args.cls_gain,
+        "run_name": run_dir.name,
+        "data_dir": str(data_dir),
+        "img_size": int(args.img_size),
+        "epochs": int(args.epochs),
+        "amp": bool(args.amp),
+        "fast": bool(args.fast),
+        "best_pt": str(best_pt),
+        "cost": cost,
+        "export": export_info,
+        "eval": {"val": val_res, "test": test_res},
+        "status": "completed",
+    }
+    (run_dir / "summary.json").write_text(json.dumps(summary, indent=2, ensure_ascii=False), encoding="utf-8")
+    print(
+        f"[FINAL {args.model}] test mAP50={test_res['map50']*100:.2f}% mAP50-95={test_res['map']*100:.2f}% "
+        f"P={test_res['precision']*100:.2f}% R={test_res['recall']*100:.2f}% <16px={test_res['tiny_recall']*100:.2f}% "
+        f"TP/FP/FN={test_res['tp_at_conf']}/{test_res['fp_at_conf']}/{test_res['fn_at_conf']} | "
+        f"params={cost['params_m']}M FLOPs={cost['gflops']}G trt={export_info.get('trt_fp16_mean_ms', '-')}ms",
+        flush=True,
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,183 @@
+"""Unit tests for the #4 -> #1 -> #2 experiment queue."""
+
+from __future__ import annotations
+
+import sys
+import tomllib
+import types
+from pathlib import Path
+
+import pytest
+import torch
+import torch.nn as nn
+import yaml
+
+ROOT = Path(__file__).resolve().parents[3]
+PROJECT_DIR = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+if str(PROJECT_DIR) not in sys.path:
+    sys.path.insert(0, str(PROJECT_DIR))
+
+from baselines.run_yolo11n_p2_nwd import bbox_nwd_xyxy, patch_v8_detection_loss_nwd  # noqa: E402
+from src.models.detection.YOLO.box import bbox_nwd  # noqa: E402
+from trainer import build_model  # noqa: E402
+
+
+def test_ultra_tiny_s0_and_scratch_configs() -> None:
+    cfg_dir = PROJECT_DIR / "configs" / "models"
+    expected = {
+        "yolo11s_official_p2_lite5_clsgain_nwd_cv3w128_ultra_tiny_s0std_seed42.toml": ("std", 841_777),
+        "yolo11s_official_p2_lite5_clsgain_nwd_cv3w128_ultra_tiny_s0dwres_seed42.toml": ("dw_res", 776_945),
+        "yolo11s_official_p2_lite5_clsgain_nwd_cv3w128_ultra_tiny_s0dwlin_seed42.toml": ("dw_lin", 776_945),
+        "yolo11s_official_p2_lite5_clsgain_nwd_cv3w128_ultra_tiny_scratch_seed42.toml": ("dw", 776_945),
+    }
+    x = torch.zeros(1, 3, 640, 640)
+    for fn, (mode, n_params) in expected.items():
+        cfg = tomllib.loads((cfg_dir / fn).read_text(encoding="utf-8"))
+        m = build_model(cfg, nc=1).eval()
+        assert m.detect.cls_s0_mode == mode
+        assert sum(p.numel() for p in m.parameters()) == n_params
+        with torch.no_grad():
+            out = m(x)
+        preds = out[0] if isinstance(out, (tuple, list)) else out
+        assert preds.shape == (1, 25600, 6)
+
+
+def test_yolo11n_p2_cap256_yaml_valid() -> None:
+    spec_path = PROJECT_DIR / "baselines" / "specs" / "yolo11n-p2-cap256.yaml"
+    spec = yaml.safe_load(spec_path.read_text(encoding="utf-8"))
+    assert spec["nc"] == 1
+    assert spec["scales"]["n"] == [0.50, 0.25, 256]
+    assert len(spec["backbone"]) == 11
+    assert len(spec["head"]) == 19
+    assert spec["head"][-1][0] == [19, 22, 25, 28]
+
+
+def test_bbox_nwd_xyxy_exact_parity() -> None:
+    b1 = torch.tensor([[10.0, 20.0, 18.0, 28.0], [100.0, 120.0, 105.0, 126.0]])
+    b2 = torch.tensor([[12.0, 21.0, 20.0, 29.0], [115.0, 125.0, 121.0, 132.0]])
+    got = bbox_nwd_xyxy(b1, b2, constant=12.0)
+    ref = bbox_nwd(b1, b2, xywh=False, constant=12.0)
+    assert torch.allclose(got, ref, atol=1e-7)
+
+
+def test_patch_v8_detection_loss_nwd_mock() -> None:
+    # Minimal mock mirroring Ultralytics v8DetectionLoss / TaskAlignedAssigner / BboxLoss
+    def fake_bbox_iou(b1: torch.Tensor, b2: torch.Tensor, xywh: bool = False, CIoU: bool = True) -> torch.Tensor:
+        return torch.full((b1.shape[0], 1), 0.2, device=b1.device, dtype=b1.dtype)
+
+    def fake_make_anchors(feats, stride, grid_cell_offset=0.5):
+        ap = torch.zeros((4, 2))
+        st = torch.tensor([[4.0], [4.0], [8.0], [8.0]])
+        return ap, st
+
+    loss_mod = types.SimpleNamespace(bbox_iou=fake_bbox_iou, make_anchors=fake_make_anchors)
+    tal_mod = types.SimpleNamespace(bbox_iou=fake_bbox_iou)
+
+    class MockAssigner:
+        def iou_calculation(self, gt_bboxes: torch.Tensor, pd_bboxes: torch.Tensor) -> torch.Tensor:
+            return torch.full((gt_bboxes.shape[0],), 0.1, dtype=gt_bboxes.dtype)
+
+    class MockBboxLoss(nn.Module):
+        def forward(self, pred_dist, pred_bboxes, anchor_points, target_bboxes, target_scores, target_scores_sum, fg_mask):
+            iou = loss_mod.bbox_iou(pred_bboxes[fg_mask], target_bboxes[fg_mask], xywh=False, CIoU=True)
+            weight = target_scores.sum(-1)[fg_mask].unsqueeze(-1)
+            return ((1.0 - iou) * weight).sum() / target_scores_sum, torch.tensor(0.0)
+
+    class MockCrit:
+        def __init__(self) -> None:
+            self.stride = torch.tensor([4.0, 8.0])
+            self.assigner = MockAssigner()
+            self.bbox_loss = MockBboxLoss()
+
+        def __call__(self, preds, batch):
+            _ap, st = loss_mod.make_anchors(preds, self.stride, 0.5)
+            # Pixel boxes: gt & pd offset by 4px on 8x8 box
+            gt_px = torch.tensor([[10.0, 10.0, 18.0, 18.0], [20.0, 20.0, 28.0, 28.0]])
+            pd_px = torch.tensor([[14.0, 10.0, 22.0, 18.0], [20.0, 20.0, 28.0, 28.0]])
+            tal_sim = self.assigner.iou_calculation(gt_px, pd_px)
+            # Grid boxes passed to bbox_loss (matching Ultralytics target_bboxes / stride_tensor)
+            pred_b = torch.zeros((1, 4, 4), requires_grad=True)
+            tgt_b = torch.zeros((1, 4, 4))
+            pred_b_data = torch.cat((pd_px, pd_px), dim=0).unsqueeze(0) / st.unsqueeze(0)
+            tgt_b_data = torch.cat((gt_px, gt_px), dim=0).unsqueeze(0) / st.unsqueeze(0)
+            pred_b = pred_b_data.clone().detach().requires_grad_(True)
+            tgt_b = tgt_b_data.clone()
+            fg_mask = torch.tensor([[True, True, False, False]])
+            scores = torch.ones((1, 4, 1))
+            l_box, l_dfl = self.bbox_loss(None, pred_b, _ap, tgt_b, scores, torch.tensor(2.0), fg_mask)
+            return l_box, torch.stack([l_box, tal_sim.mean(), l_dfl])
+
+    # Vanilla check
+    ref_c = MockCrit()
+    _, ref_items = ref_c(None, None)
+
+    # w=0.0 exact match
+    c0 = MockCrit()
+    patch_v8_detection_loss_nwd(c0, loss_mod=loss_mod, tal_mod=tal_mod, nwd_weight=0.0, nwd_c=12.0)
+    _, items0 = c0(None, None)
+    assert torch.allclose(ref_items, items0, atol=1e-7)
+
+    # w=0.5 exact blend & active hooks + clean restore
+    c5 = MockCrit()
+    stats = patch_v8_detection_loss_nwd(c5, loss_mod=loss_mod, tal_mod=tal_mod, nwd_weight=0.5, nwd_c=12.0)
+    l5, items5 = c5(None, None)
+    assert stats["tal_calls"] == 1
+    assert stats["box_calls"] == 1
+    # Ensure globals were restored after __call__
+    assert loss_mod.bbox_iou is fake_bbox_iou
+    assert loss_mod.make_anchors is fake_make_anchors
+
+    expected_nwd = bbox_nwd_xyxy(
+        torch.tensor([[14.0, 10.0, 22.0, 18.0], [20.0, 20.0, 28.0, 28.0]]),
+        torch.tensor([[10.0, 10.0, 18.0, 18.0], [20.0, 20.0, 28.0, 28.0]]),
+        constant=12.0,
+    )
+    expected_box_loss = (1.0 - (0.5 * 0.2 + 0.5 * expected_nwd)).mean()
+    expected_tal_mean = (0.5 * 0.1 + 0.5 * expected_nwd.squeeze(-1)).mean()
+    assert torch.allclose(items5[0], expected_box_loss, atol=1e-6)
+    assert torch.allclose(items5[1], expected_tal_mean, atol=1e-6)
+    l5.backward()
+
+
+def test_patch_v8_detection_loss_nwd_fallback_without_iou_calc() -> None:
+    def fake_bbox_iou(b1: torch.Tensor, b2: torch.Tensor, xywh: bool = False, CIoU: bool = True) -> torch.Tensor:
+        return torch.full((b1.shape[0], 1), 0.3, device=b1.device, dtype=b1.dtype)
+
+    def fake_make_anchors(feats, stride, grid_cell_offset=0.5):
+        return torch.zeros((1, 2)), torch.tensor([[4.0]])
+
+    loss_mod = types.SimpleNamespace(bbox_iou=fake_bbox_iou, make_anchors=fake_make_anchors)
+    tal_mod = types.SimpleNamespace(bbox_iou=fake_bbox_iou)
+
+    class FallbackAssigner:
+        def get_box_metrics(self, gt_px, pd_px):
+            return tal_mod.bbox_iou(gt_px, pd_px, xywh=False, CIoU=True)
+
+    class MockBboxLoss(nn.Module):
+        def forward(self, pred_dist, pred_bboxes, anchor_points, target_bboxes, target_scores, target_scores_sum, fg_mask):
+            iou = loss_mod.bbox_iou(pred_bboxes[fg_mask], target_bboxes[fg_mask], xywh=False, CIoU=True)
+            return (1.0 - iou).mean(), torch.tensor(0.0)
+
+    class MockCrit:
+        def __init__(self) -> None:
+            self.stride = torch.tensor([4.0])
+            self.assigner = FallbackAssigner()
+            self.bbox_loss = MockBboxLoss()
+
+        def __call__(self, preds, batch):
+            ap, st = loss_mod.make_anchors(preds, self.stride, 0.5)
+            gt_px = torch.tensor([[10.0, 10.0, 18.0, 18.0]])
+            pd_px = torch.tensor([[10.0, 10.0, 18.0, 18.0]])
+            tal_sim = self.assigner.get_box_metrics(gt_px, pd_px)
+            lb, _ = self.bbox_loss(None, pd_px.unsqueeze(0) / st.unsqueeze(0), ap, gt_px.unsqueeze(0) / st.unsqueeze(0), torch.ones((1, 1, 1)), torch.tensor(1.0), torch.tensor([[True]]))
+            return lb + tal_sim.mean()
+
+    c = MockCrit()
+    stats = patch_v8_detection_loss_nwd(c, loss_mod=loss_mod, tal_mod=tal_mod, nwd_weight=0.5, nwd_c=12.0)
+    val = c(None, None)
+    assert stats["tal_calls"] == 1 and stats["box_calls"] == 1
+    assert tal_mod.bbox_iou is fake_bbox_iou
+    # Identical boxes => NWD=1.0 => box_sim=0.65 (loss=0.35), tal_sim=0.65 => sum=1.00
+    assert torch.allclose(val, torch.tensor(1.0), atol=1e-5)
