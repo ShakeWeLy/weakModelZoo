@@ -1,0 +1,230 @@
+#!/usr/bin/env bash
+# 真官方 Ultralytics YOLO11n-P2 探索矩阵 (--fast: 20% 训练, 100 ep, seed=42, FP32)
+# 全部基于 100% 正宗官方 yolo11n Backbone (stem=16, P2=64, P3=128, P4=128, C3k2 e=0.25/0.5, C2PSA)：
+#   #1  yolo11n_p2                     (2.659M, 四头 P2~P5, CIoU)           --fast 统一锚点 (FULL 94.09/61.03 已有)
+#   #2  yolo11n_p2_nwd                 (2.659M, 四头 P2~P5, CIoU+NWD)       测纯 NWD 在官方四头上的净增益
+#   #3  yolo11n_p2_only                (1.580M, 单头 P2, full5, CIoU)       测“砍 PAN + P3/P4/P5 头”
+#   #4  yolo11n_p2_only_lite5          (0.847M, 单头 P2, lite5, CIoU)       测“Stage 5 减半 256->128”
+#   #5  yolo11n_p2_only_lite5_nwd      (0.847M, 单头 P2, lite5, CIoU+NWD)   测 0.85M 单头 + NWD
+#   #6  yolo11n_p2_only_lite5_clsstd_nwd (0.863M, #5 的 cv3 改普通 Conv3x3x2) 测去掉 DW+PW 是否解决分类偏弱
+#   (可选 RUN_W64=1) #7 yolo11n_p2_only_lite5_w64_nwd (0.888M, Neck P2 32->64)
+#
+# 用法（仓库根目录）：
+#   # 默认 --fast 跑全 6 组（RTX 4090 约 65~75 min）：
+#   nohup bash experiments/detection/project2_2612/run_official_p2_fast.sh > /dev/null 2>&1 &
+#   tail -f experiments/detection/project2_2612/baselines/external/official_p2_latest.log
+#
+#   # 挑出胜出项跑 FULL 100ep 并导出 TRT FP16：
+#   FAST=0 EXPORT_AFTER=1 RUN_P2_BASE=0 RUN_P2_NWD=1 RUN_P2_ONLY=0 RUN_LITE5=0 RUN_LITE5_NWD=1 RUN_CLSSTD_NWD=1 \
+#     nohup bash experiments/detection/project2_2612/run_official_p2_fast.sh > /dev/null 2>&1 &
+
+set -u -o pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
+cd "$ROOT"
+
+PROJ="experiments/detection/project2_2612"
+DATA_DIR="${DATA_DIR:-data/Det_Fly}"
+EXT_ROOT="$ROOT/$PROJ/baselines/external"
+SPECS_DIR="$ROOT/$PROJ/baselines/specs"
+mkdir -p "$EXT_ROOT"
+
+TS="$(date '+%Y%m%d_%H%M%S')"
+QUEUE_LOG="$EXT_ROOT/official_p2_${TS}.log"
+LATEST_LOG="$EXT_ROOT/official_p2_latest.log"
+ln -sfn "official_p2_${TS}.log" "$LATEST_LOG" 2>/dev/null || cp /dev/null "$LATEST_LOG"
+
+log() {
+  echo "[$(date '+%F %T')] $*" | tee -a "$QUEUE_LOG"
+}
+
+if [[ -z "${PYTHON_BIN:-}" ]]; then
+  if [[ -x "$HOME/envs/train_/bin/python" ]]; then
+    PYTHON_BIN="$HOME/envs/train_/bin/python"
+  else
+    PYTHON_BIN="python"
+  fi
+fi
+
+FAST="${FAST:-1}"
+FORCE="${FORCE:-0}"
+EXPORT_AFTER="${EXPORT_AFTER:-0}"
+EPOCHS="${EPOCHS:-100}"
+BATCH="${BATCH:-16}"
+SEED="${SEED:-42}"
+RUN_TESTS="${RUN_TESTS:-1}"
+
+RUN_P2_BASE="${RUN_P2_BASE:-1}"
+RUN_P2_NWD="${RUN_P2_NWD:-1}"
+RUN_P2_ONLY="${RUN_P2_ONLY:-1}"
+RUN_LITE5="${RUN_LITE5:-1}"
+RUN_LITE5_NWD="${RUN_LITE5_NWD:-1}"
+RUN_CLSSTD_NWD="${RUN_CLSSTD_NWD:-1}"
+RUN_W64="${RUN_W64:-0}"
+
+PASSED=()
+SKIPPED=()
+FAILED=()
+
+log "============================================================"
+log "Official Ultralytics YOLO11n-P2 探索队列启动 (PID=$$)"
+log "FAST=$FAST | EPOCHS=$EPOCHS | BATCH=$BATCH | SEED=$SEED | EXPORT_AFTER=$EXPORT_AFTER | FORCE=$FORCE"
+log "JOBS: base=$RUN_P2_BASE nwd=$RUN_P2_NWD p2_only=$RUN_P2_ONLY lite5=$RUN_LITE5 lite5_nwd=$RUN_LITE5_NWD clsstd_nwd=$RUN_CLSSTD_NWD w64=$RUN_W64"
+log "DATA_DIR=$DATA_DIR | PYTHON_BIN=$PYTHON_BIN"
+log "============================================================"
+
+if [[ "$RUN_TESTS" == "1" ]]; then
+  if "$PYTHON_BIN" -m pytest -q "$PROJ/tests/test_queue_4_1_2.py" >> "$QUEUE_LOG" 2>&1; then
+    log "[Preflight] pytest PASSED"
+  else
+    log "[Preflight] pytest FAILED (aborting)"
+    exit 1
+  fi
+fi
+
+has_completed_ext() {
+  local model_name="$1"
+  local want_fast="$2"
+  "$PYTHON_BIN" - "$EXT_ROOT" "$model_name" "$want_fast" << 'PYEOF'
+import json, sys
+from pathlib import Path
+root, model, want_fast = Path(sys.argv[1]), sys.argv[2], sys.argv[3] == "1"
+gd = root / model
+if not gd.is_dir():
+    raise SystemExit(1)
+for sp in sorted(gd.glob("*/summary.json")):
+    if ("_fast_" in sp.parent.name) != want_fast:
+        continue
+    try:
+        if json.loads(sp.read_text(encoding="utf-8")).get("status") == "completed":
+            print(str(sp.parent))
+            raise SystemExit(0)
+    except SystemExit:
+        raise
+    except Exception:
+        pass
+raise SystemExit(1)
+PYEOF
+}
+
+run_job() {
+  local label="$1"
+  local model_name="$2"
+  local spec="$3"
+  local nwd_w="$4"
+  local cls_std="$5"
+
+  local done_dir
+  if [[ "$FORCE" != "1" ]] && done_dir="$(has_completed_ext "$model_name" "$FAST")"; then
+    log "[SKIP] $label (completed: $(basename "$done_dir"))"
+    SKIPPED+=("$label")
+    return 0
+  fi
+
+  local cmd=("$PYTHON_BIN" "$PROJ/baselines/run_yolo11n_p2_nwd.py"
+       --model "$model_name" --ultralytics-spec "$spec"
+       --data-dir "$DATA_DIR" --out-root "$EXT_ROOT"
+       --epochs "$EPOCHS" --batch-size "$BATCH" --seed "$SEED"
+       --nwd-weight "$nwd_w" --nwd-c 12.0)
+  [[ "$cls_std" == "1" ]] && cmd+=(--cls-std)
+  [[ "$FAST" == "1" ]] && cmd+=(--fast)
+  [[ "$EXPORT_AFTER" == "1" ]] && cmd+=(--export-trt)
+
+  local t0
+  t0="$(date +%s)"
+  log "[START] $label (model=$model_name, nwd=$nwd_w, cls_std=$cls_std, ep=$EPOCHS, fast=$FAST)"
+  if "${cmd[@]}" >> "$QUEUE_LOG" 2>&1; then
+    local dt=$(( $(date +%s) - t0 ))
+    log "[DONE] $label in ${dt}s"
+    PASSED+=("$label")
+  else
+    log "[FAIL] $label (continuing; see $QUEUE_LOG)"
+    FAILED+=("$label")
+  fi
+}
+
+[[ "$RUN_P2_BASE" == "1" ]]    && run_job "#1_yolo11n_p2"                     "yolo11n_p2"                     "$SPECS_DIR/yolo11n-p2.yaml"               "0.0" "0"
+[[ "$RUN_P2_NWD" == "1" ]]     && run_job "#2_yolo11n_p2_nwd"                 "yolo11n_p2_nwd"                 "$SPECS_DIR/yolo11n-p2.yaml"               "0.5" "0"
+[[ "$RUN_P2_ONLY" == "1" ]]    && run_job "#3_yolo11n_p2_only"                "yolo11n_p2_only"                "$SPECS_DIR/yolo11n-p2-only.yaml"          "0.0" "0"
+[[ "$RUN_LITE5" == "1" ]]      && run_job "#4_yolo11n_p2_only_lite5"          "yolo11n_p2_only_lite5"          "$SPECS_DIR/yolo11n-p2-only-lite5.yaml"    "0.0" "0"
+[[ "$RUN_LITE5_NWD" == "1" ]]  && run_job "#5_yolo11n_p2_only_lite5_nwd"      "yolo11n_p2_only_lite5_nwd"      "$SPECS_DIR/yolo11n-p2-only-lite5.yaml"    "0.5" "0"
+[[ "$RUN_CLSSTD_NWD" == "1" ]] && run_job "#6_yolo11n_p2_only_lite5_clsstd"   "yolo11n_p2_only_lite5_clsstd_nwd" "$SPECS_DIR/yolo11n-p2-only-lite5.yaml"  "0.5" "1"
+[[ "$RUN_W64" == "1" ]]        && run_job "#7_yolo11n_p2_only_lite5_w64_nwd"  "yolo11n_p2_only_lite5_w64_nwd"  "$SPECS_DIR/yolo11n-p2-only-lite5-w64.yaml" "0.5" "0"
+
+log "--- Generating Official P2 Summary ---"
+"$PYTHON_BIN" - "$EXT_ROOT" "$FAST" << 'PYEOF' | tee -a "$QUEUE_LOG"
+import csv, json, sys
+from pathlib import Path
+
+ext_root, want_fast = Path(sys.argv[1]), sys.argv[2] == "1"
+suf = "fast" if want_fast else "full"
+
+items = [
+    ("FULL Anchor: yolo11n_p2 (100%)",   "yolo11n_p2",                      False),
+    ("#1 yolo11n_p2",                    "yolo11n_p2",                      want_fast),
+    ("#2 yolo11n_p2 + NWD",              "yolo11n_p2_nwd",                  want_fast),
+    ("#3 yolo11n_p2_only",               "yolo11n_p2_only",                 want_fast),
+    ("#4 yolo11n_p2_only_lite5",         "yolo11n_p2_only_lite5",           want_fast),
+    ("#5 yolo11n_p2_only_lite5 + NWD",   "yolo11n_p2_only_lite5_nwd",       want_fast),
+    ("#6 #5 + cls Std Conv3x3x2",        "yolo11n_p2_only_lite5_clsstd_nwd", want_fast),
+    ("#7 #5 + Neck P2=64",               "yolo11n_p2_only_lite5_w64_nwd",   want_fast),
+]
+rows = []
+seen_full = set()
+for lbl, mn, ff in items:
+    if not ff and mn in seen_full:
+        continue
+    gd = ext_root / mn
+    if not gd.is_dir():
+        continue
+    cands = [sp.parent for sp in sorted(gd.glob("*/summary.json")) if ("_fast_" in sp.parent.name) == ff]
+    if not cands:
+        continue
+    s = json.loads((cands[-1] / "summary.json").read_text(encoding="utf-8"))
+    if s.get("status") != "completed":
+        continue
+    if not ff:
+        seen_full.add(mn)
+    v, t = s["eval"]["val"], s["eval"]["test"]
+    c, ex = s.get("cost", {}), s.get("export", {})
+    rows.append({
+        "model": lbl,
+        "params_m": c.get("params_m", "-"),
+        "gflops": c.get("gflops", "-"),
+        "torch_ms": c.get("latency_mean_ms", "-"),
+        "trt_ms": ex.get("trt_fp16_mean_ms", "-"),
+        "val": f"{v['map50']*100:.2f}/{v['map']*100:.2f}",
+        "test": f"{t['map50']*100:.2f}/{t['map']*100:.2f}",
+        "p_r": f"{t['precision']*100:.2f}/{t['recall']*100:.2f}",
+        "tiny": f"{t['tiny_recall']*100:.2f}%",
+        "fp_fn": f"{t['fp_at_conf']}/{t['fn_at_conf']}",
+        "cls_std": s.get("cls_std", False),
+        "nwd_w": s.get("nwd_weight", 0.0),
+    })
+
+if rows:
+    md = [
+        f"# Official Ultralytics YOLO11n-P2 探索汇总 ({suf})",
+        "",
+        "| 组别 | Params(M) | FLOPs(G) | Torch(ms) | TRT(ms) | val m50/m95 | test m50/m95 | P/R | `<16px`* | FP/FN |",
+        "|---|---:|---:|---:|---:|---|---|---|---|---|",
+    ]
+    for r in rows:
+        md.append(
+            f"| **{r['model']}** | {r['params_m']} | {r['gflops']} | {r['torch_ms']} | {r['trt_ms']} | "
+            f"{r['val']} | {r['test']} | {r['p_r']} | {r['tiny']} | {r['fp_fn']} |"
+        )
+    md.append("")
+    md.append("> *Ultralytics 口径 `<16px` 按 `max(w,h)<16` (`tiny_gt=859`) 统计。")
+    (ext_root / f"official_p2_summary_{suf}.md").write_text("\n".join(md) + "\n", encoding="utf-8")
+    with (ext_root / f"official_p2_summary_{suf}.csv").open("w", newline="", encoding="utf-8-sig") as f:
+        w = csv.DictWriter(f, fieldnames=list(rows[0].keys()))
+        w.writeheader()
+        w.writerows(rows)
+    print("\n".join(md))
+PYEOF
+
+log "============================================================"
+log "结束 | PASSED(${#PASSED[@]}): ${PASSED[*]:-none} | SKIPPED(${#SKIPPED[@]}): ${SKIPPED[*]:-none} | FAILED(${#FAILED[@]}): ${FAILED[*]:-none}"
+log "总日志: $QUEUE_LOG"
+log "============================================================"

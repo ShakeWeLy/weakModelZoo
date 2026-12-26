@@ -263,8 +263,49 @@ def preflight_verify_nwd(model: torch.nn.Module, loss_cls: Any, loss_mod: Any, t
         model.train(was_training)
 
 
+def _first_and_last_conv2d(mod: torch.nn.Module) -> tuple[torch.nn.Conv2d, torch.nn.Conv2d]:
+    convs = [m for m in mod.modules() if isinstance(m, torch.nn.Conv2d)]
+    if not convs:
+        raise RuntimeError(f"No Conv2d found inside {type(mod).__name__}")
+    return convs[0], convs[-1]
+
+
+def replace_detect_cv3_with_std_conv(model: torch.nn.Module, conv_cls: Any) -> dict[str, Any]:
+    """Replace Detect.cv3 DW+PW stages (s0, s1) with standard 3x3 Conv(groups=1).
+
+    Preserves the final 1x1 logit layer (and its Ultralytics bias_init) untouched.
+    """
+    detect = model.model[-1] if hasattr(model, "model") else model
+    if not hasattr(detect, "cv3"):
+        raise RuntimeError(f"Expected Detect head with cv3, got {type(detect).__name__}")
+
+    before = sum(p.numel() for p in detect.cv3.parameters())
+    replaced = 0
+    for idx, seq in enumerate(detect.cv3):
+        if len(seq) != 3 or not isinstance(seq[2], torch.nn.Conv2d):
+            raise RuntimeError(f"Unexpected detect.cv3[{idx}] layout: {seq}")
+        s0_first, s0_last = _first_and_last_conv2d(seq[0])
+        s1_first, s1_last = _first_and_last_conv2d(seq[1])
+        new_s0 = conv_cls(s0_first.in_channels, s0_last.out_channels, 3, 1)
+        new_s1 = conv_cls(s1_first.in_channels, s1_last.out_channels, 3, 1)
+        for nm, blk in (("s0", new_s0), ("s1", new_s1)):
+            c0, _ = _first_and_last_conv2d(blk)
+            if c0.groups != 1 or c0.kernel_size != (3, 3):
+                raise RuntimeError(f"cv3[{idx}].{nm} replacement failed: groups={c0.groups}, k={c0.kernel_size}")
+        seq[0] = new_s0
+        seq[1] = new_s1
+        replaced += 1
+
+    after = sum(p.numel() for p in detect.cv3.parameters())
+    if after <= before:
+        raise RuntimeError(f"Expected cv3 params to grow after replacing DW with std Conv3x3: {before} -> {after}")
+    info = {"heads_replaced": replaced, "cv3_params_before": before, "cv3_params_after": after, "delta": after - before}
+    print(f"[cls_std OK] replaced {replaced} head(s) cv3 DW+PW -> Std Conv3x3x2 | params {before:,} -> {after:,} (+{after-before:,})", flush=True)
+    return info
+
+
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Train Ultralytics YOLO11n-P2 with CIoU+NWD loss")
+    parser = argparse.ArgumentParser(description="Train Ultralytics YOLO11n-P2 with optional CIoU+NWD and std Conv3x3 cv3")
     parser.add_argument("--model", required=True, help="Output folder name under baselines/external/")
     parser.add_argument("--ultralytics-spec", required=True, help="Path to yolo11n-p2 YAML spec")
     parser.add_argument("--data-dir", default="data/Det_Fly")
@@ -277,6 +318,7 @@ def main() -> int:
     parser.add_argument("--lr", type=float, default=0.01)
     parser.add_argument("--nwd-weight", type=float, default=0.5)
     parser.add_argument("--nwd-c", type=float, default=12.0)
+    parser.add_argument("--cls-std", action="store_true", help="Replace Detect.cv3 DW+PW with standard Conv3x3x2")
     parser.add_argument("--cls-gain", type=float, default=None)
     parser.add_argument("--box-gain", type=float, default=None)
     parser.add_argument("--dfl-gain", type=float, default=None)
@@ -292,6 +334,7 @@ def main() -> int:
 
     from ultralytics import YOLO
     from ultralytics.models.yolo.detect import DetectionTrainer
+    from ultralytics.nn.modules.conv import Conv as ULConv
     import ultralytics.utils.loss as ul_loss
     import ultralytics.utils.tal as ul_tal
 
@@ -309,36 +352,43 @@ def main() -> int:
 
     nwd_weight = float(args.nwd_weight)
     nwd_c = float(args.nwd_c)
+    cls_std = bool(args.cls_std)
+    cls_std_info: dict[str, Any] = {}
 
-    class NWDDetectionTrainer(DetectionTrainer):
+    class CustomDetectionTrainer(DetectionTrainer):
         def get_model(self, cfg=None, weights=None, verbose=True):
             m = super().get_model(cfg=cfg, weights=weights, verbose=verbose)
-            orig_init_crit = m.init_criterion
-            live_stats: list[dict[str, int]] = []
+            if cls_std:
+                m._cls_std_info = replace_detect_cv3_with_std_conv(m, ULConv)
+            if nwd_weight > 0.0:
+                orig_init_crit = m.init_criterion
+                live_stats: list[dict[str, int]] = []
 
-            def _init_nwd_criterion():
-                crit = orig_init_crit()
-                st = patch_v8_detection_loss_nwd(
-                    crit, loss_mod=ul_loss, tal_mod=ul_tal, nwd_weight=nwd_weight, nwd_c=nwd_c
-                )
-                live_stats.append(st)
-                print(
-                    f"[NWD hook attached] w={nwd_weight} C={nwd_c} criterion={type(crit).__name__}",
-                    flush=True,
-                )
-                return crit
+                def _init_nwd_criterion():
+                    crit = orig_init_crit()
+                    st = patch_v8_detection_loss_nwd(
+                        crit, loss_mod=ul_loss, tal_mod=ul_tal, nwd_weight=nwd_weight, nwd_c=nwd_c
+                    )
+                    live_stats.append(st)
+                    print(
+                        f"[NWD hook attached] w={nwd_weight} C={nwd_c} criterion={type(crit).__name__}",
+                        flush=True,
+                    )
+                    return crit
 
-            m.init_criterion = _init_nwd_criterion
-            m._nwd_live_stats = live_stats
+                m.init_criterion = _init_nwd_criterion
+                m._nwd_live_stats = live_stats
             return m
 
     spec = str(Path(args.ultralytics_spec).resolve())
     probe = YOLO(spec)
+    if cls_std:
+        replace_detect_cv3_with_std_conv(probe.model, ULConv)
     init_params = sum(p.numel() for p in probe.model.parameters())
     print(
-        f"=== [Ultralytics YOLO{'+NWD' if nwd_weight > 0 else ''}] model={args.model} spec={spec} "
-        f"init_params={init_params:,} ({init_params/1e6:.3f}M) nwd_w={nwd_weight} nwd_c={nwd_c} "
-        f"ep={args.epochs} fast={args.fast} ===",
+        f"=== [Ultralytics YOLO{'+NWD' if nwd_weight > 0 else ''}{'+clsStd' if cls_std else ''}] "
+        f"model={args.model} spec={spec} init_params={init_params:,} ({init_params/1e6:.3f}M) "
+        f"nwd_w={nwd_weight} nwd_c={nwd_c} cls_std={cls_std} ep={args.epochs} fast={args.fast} ===",
         flush=True,
     )
     if nwd_weight > 0.0:
@@ -383,15 +433,17 @@ def main() -> int:
         train_kwargs["dfl"] = float(args.dfl_gain)
 
     total_tal = total_box = 0
-    if nwd_weight > 0.0:
-        trainer = NWDDetectionTrainer(overrides=train_kwargs)
+    if nwd_weight > 0.0 or cls_std:
+        trainer = CustomDetectionTrainer(overrides=train_kwargs)
         trainer.train()
-        live_stats = getattr(trainer.model, "_nwd_live_stats", [])
-        total_tal = sum(s.get("tal_calls", 0) for s in live_stats)
-        total_box = sum(s.get("box_calls", 0) for s in live_stats)
-        print(f"[NWD train verified] total_tal_calls={total_tal:,} total_box_calls={total_box:,}", flush=True)
-        if total_tal == 0 or total_box == 0:
-            raise RuntimeError(f"Training completed without triggering NWD hooks! tal={total_tal} box={total_box}")
+        cls_std_info = getattr(trainer.model, "_cls_std_info", {})
+        if nwd_weight > 0.0:
+            live_stats = getattr(trainer.model, "_nwd_live_stats", [])
+            total_tal = sum(s.get("tal_calls", 0) for s in live_stats)
+            total_box = sum(s.get("box_calls", 0) for s in live_stats)
+            print(f"[NWD train verified] total_tal_calls={total_tal:,} total_box_calls={total_box:,}", flush=True)
+            if total_tal == 0 or total_box == 0:
+                raise RuntimeError(f"Training completed without triggering NWD hooks! tal={total_tal} box={total_box}")
     else:
         vanilla_kwargs = {k: v for k, v in train_kwargs.items() if k != "model"}
         YOLO(spec).train(**vanilla_kwargs)
@@ -451,6 +503,8 @@ def main() -> int:
         "nwd_weight": nwd_weight,
         "nwd_c": nwd_c,
         "nwd_calls": {"tal": total_tal, "box": total_box},
+        "cls_std": cls_std,
+        "cls_std_info": cls_std_info,
         "cls_gain": args.cls_gain,
         "run_name": run_dir.name,
         "data_dir": str(data_dir),

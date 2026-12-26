@@ -19,7 +19,11 @@ if str(ROOT) not in sys.path:
 if str(PROJECT_DIR) not in sys.path:
     sys.path.insert(0, str(PROJECT_DIR))
 
-from baselines.run_yolo11n_p2_nwd import bbox_nwd_xyxy, patch_v8_detection_loss_nwd  # noqa: E402
+from baselines.run_yolo11n_p2_nwd import (  # noqa: E402
+    bbox_nwd_xyxy,
+    patch_v8_detection_loss_nwd,
+    replace_detect_cv3_with_std_conv,
+)
 from src.models.detection.YOLO.box import bbox_nwd  # noqa: E402
 from trainer import build_model  # noqa: E402
 
@@ -181,3 +185,69 @@ def test_patch_v8_detection_loss_nwd_fallback_without_iou_calc() -> None:
     assert tal_mod.bbox_iou is fake_bbox_iou
     # Identical boxes => NWD=1.0 => box_sim=0.65 (loss=0.35), tal_sim=0.65 => sum=1.00
     assert torch.allclose(val, torch.tensor(1.0), atol=1e-5)
+
+
+def test_official_p2_only_yamls_valid() -> None:
+    specs_dir = PROJECT_DIR / "baselines" / "specs"
+    for fn, exp_s5, exp_l19 in [
+        ("yolo11n-p2-only.yaml", 1024, 128),
+        ("yolo11n-p2-only-lite5.yaml", 512, 128),
+        ("yolo11n-p2-only-lite5-w64.yaml", 512, 256),
+    ]:
+        spec = yaml.safe_load((specs_dir / fn).read_text(encoding="utf-8"))
+        assert spec["nc"] == 1
+        assert spec["scales"]["n"] == [0.50, 0.25, 1024]
+        assert len(spec["backbone"]) == 11
+        assert spec["backbone"][7][3][0] == exp_s5
+        assert spec["backbone"][10][3][0] == exp_s5
+        assert len(spec["head"]) == 10
+        assert spec["head"][8][3][0] == exp_l19
+        assert spec["head"][-1][0] == [19]
+
+
+def test_replace_detect_cv3_with_std_conv() -> None:
+    class FakeConv(nn.Module):
+        def __init__(self, c1: int, c2: int, k: int = 1, s: int = 1, g: int = 1) -> None:
+            super().__init__()
+            self.conv = nn.Conv2d(c1, c2, k, s, k // 2, groups=g, bias=False)
+            self.bn = nn.BatchNorm2d(c2)
+            self.act = nn.SiLU()
+
+        def forward(self, x: torch.Tensor) -> torch.Tensor:
+            return self.act(self.bn(self.conv(x)))
+
+    class FakeDetect(nn.Module):
+        def __init__(self, ch: list[int], nc: int = 1) -> None:
+            super().__init__()
+            self.cv3 = nn.ModuleList(
+                nn.Sequential(
+                    nn.Sequential(FakeConv(x, x, 3, g=x), FakeConv(x, x, 1)),
+                    nn.Sequential(FakeConv(x, x, 3, g=x), FakeConv(x, x, 1)),
+                    nn.Conv2d(x, nc, 1),
+                )
+                for x in ch
+            )
+            with torch.no_grad():
+                self.cv3[0][2].bias.fill_(-5.123)
+
+    class FakeModel(nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.model = nn.ModuleList([nn.Identity(), FakeDetect([32])])
+
+    m = FakeModel()
+    final_bias_before = m.model[-1].cv3[0][2].bias.clone()
+    info = replace_detect_cv3_with_std_conv(m, FakeConv)
+    assert info["heads_replaced"] == 1
+    assert info["cv3_params_before"] == 2913
+    assert info["cv3_params_after"] == 18593
+    assert info["delta"] == 15680
+    # Final 1x1 logit layer & bias preserved
+    assert torch.allclose(m.model[-1].cv3[0][2].bias, final_bias_before)
+    # Forward & backward work
+    x = torch.randn(2, 32, 16, 16)
+    out = m.model[-1].cv3[0](x)
+    assert out.shape == (2, 1, 16, 16)
+    out.sum().backward()
+    assert m.model[-1].cv3[0][0].conv.groups == 1
+    assert m.model[-1].cv3[0][1].conv.groups == 1
