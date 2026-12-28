@@ -51,6 +51,8 @@ FORCE="${FORCE:-0}"
 EXPORT_AFTER="${EXPORT_AFTER:-0}"
 EPOCHS="${EPOCHS:-100}"
 BATCH="${BATCH:-16}"
+WORKERS="${WORKERS:-8}"
+AMP="${AMP:-0}"
 SEED="${SEED:-42}"
 RUN_TESTS="${RUN_TESTS:-1}"
 
@@ -68,17 +70,21 @@ FAILED=()
 
 log "============================================================"
 log "Official Ultralytics YOLO11n-P2 探索队列启动 (PID=$$)"
-log "FAST=$FAST | EPOCHS=$EPOCHS | BATCH=$BATCH | SEED=$SEED | EXPORT_AFTER=$EXPORT_AFTER | FORCE=$FORCE"
+log "FAST=$FAST | EPOCHS=$EPOCHS | BATCH=$BATCH | WORKERS=$WORKERS | AMP=$AMP | SEED=$SEED | EXPORT_AFTER=$EXPORT_AFTER | FORCE=$FORCE"
 log "JOBS: base=$RUN_P2_BASE nwd=$RUN_P2_NWD p2_only=$RUN_P2_ONLY lite5=$RUN_LITE5 lite5_nwd=$RUN_LITE5_NWD clsstd_nwd=$RUN_CLSSTD_NWD w64=$RUN_W64"
 log "DATA_DIR=$DATA_DIR | PYTHON_BIN=$PYTHON_BIN"
 log "============================================================"
 
 if [[ "$RUN_TESTS" == "1" ]]; then
-  if "$PYTHON_BIN" -m pytest -q "$PROJ/tests/test_queue_4_1_2.py" >> "$QUEUE_LOG" 2>&1; then
-    log "[Preflight] pytest PASSED"
+  if "$PYTHON_BIN" -c "import pytest" >/dev/null 2>&1; then
+    if "$PYTHON_BIN" -m pytest -q "$PROJ/tests/test_queue_4_1_2.py" >> "$QUEUE_LOG" 2>&1; then
+      log "[Preflight] pytest PASSED"
+    else
+      log "[Preflight] pytest FAILED (aborting)"
+      exit 1
+    fi
   else
-    log "[Preflight] pytest FAILED (aborting)"
-    exit 1
+    log "[Preflight] pytest not installed in $PYTHON_BIN, skipping local unit test"
   fi
 fi
 
@@ -124,9 +130,10 @@ run_job() {
   local cmd=("$PYTHON_BIN" "$PROJ/baselines/run_yolo11n_p2_nwd.py"
        --model "$model_name" --ultralytics-spec "$spec"
        --data-dir "$DATA_DIR" --out-root "$EXT_ROOT"
-       --epochs "$EPOCHS" --batch-size "$BATCH" --seed "$SEED"
+       --epochs "$EPOCHS" --batch-size "$BATCH" --num-workers "$WORKERS" --seed "$SEED"
        --nwd-weight "$nwd_w" --nwd-c 12.0)
   [[ "$cls_std" == "1" ]] && cmd+=(--cls-std)
+  [[ "$AMP" == "1" ]] && cmd+=(--amp)
   [[ "$FAST" == "1" ]] && cmd+=(--fast)
   [[ "$EXPORT_AFTER" == "1" ]] && cmd+=(--export-trt)
 
