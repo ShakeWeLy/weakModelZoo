@@ -1,0 +1,66 @@
+{
+  "framework": "ultralytics_yolo",
+  "model": "yolo11n_p2",
+  "tag": "",
+  "spec": "/home/l0009/weakModelZoo/experiments/detection/project2_2612/baselines/specs/yolo11n-p2.yaml",
+  "init_mode": "scratch",
+  "cls_gain": null,
+  "run_name": "2026-12-23_001_yolo11n_p2_scratch_seed42_V1",
+  "data_dir": "/home/l0009/weakModelZoo/data/Det_Fly",
+  "img_size": 640,
+  "epochs": 100,
+  "amp": false,
+  "fast": false,
+  "best_pt": "experiments/detection/project2_2612/baselines/ref_check/yolo11n_p2_seed42_best.pt",
+  "cost": {
+    "params_total": 2658868,
+    "params_m": 2.659,
+    "gflops": 10.249,
+    "fused": true,
+    "latency_mean_ms": 7.266,
+    "latency_median_ms": 7.259,
+    "fps": 137.6
+  },
+  "export": {
+    "onnx_mb": 11.4,
+    "trt_fp16_mb": 9.45,
+    "trt_fp16_mean_ms": 0.6691,
+    "trt_fp16_median_ms": 0.6681,
+    "trt_fp16_fps": 1494.5
+  },
+  "eval": {
+    "val": {
+      "precision": 0.9628330995792427,
+      "recall": 0.9153333333333333,
+      "map50": 0.9453672068089723,
+      "map": 0.6073851401353003,
+      "per_class_ap50": {
+        "drone": 0.9453672068089723
+      },
+      "num_images": 1500,
+      "tiny_gt": 818,
+      "tiny_recall": 0.8948655256723717,
+      "small_16_32_recall": 0.9596774193548387,
+      "tp_at_conf": 1393,
+      "fp_at_conf": 27,
+      "fn_at_conf": 107
+    },
+    "test": {
+      "precision": 0.9593727726300784,
+      "recall": 0.8967355096602265,
+      "map50": 0.9408978076901648,
+      "map": 0.610252108465172,
+      "per_class_ap50": {
+        "drone": 0.9408978076901648
+      },
+      "num_images": 1501,
+      "tiny_gt": 859,
+      "tiny_recall": 0.8870779976717112,
+      "small_16_32_recall": 0.95625,
+      "tp_at_conf": 1381,
+      "fp_at_conf": 41,
+      "fn_at_conf": 120
+    }
+  },
+  "status": "completed"
+}
