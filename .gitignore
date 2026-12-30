@@ -93,6 +93,12 @@ experiments/detection/project2_2611/profile_ghost/
 experiments/detection/project2_2611/profile_ops/
 experiments/detection/project2_2611/bench_latency/
 experiments/detection/project2_2611/analysis_scripts/
+experiments/detection/project2_2612/distills/
+experiments/detection/project2_2612/export/
+experiments/detection/project2_2612/exports/
+experiments/detection/project2_2612/prunes/
+experiments/detection/project2_2612/scene_split/
+experiments/detection/project2_2612/baselines/
 # experiments/*/*/docs/
 experiments/*/*/*/output
 # ============================================================
