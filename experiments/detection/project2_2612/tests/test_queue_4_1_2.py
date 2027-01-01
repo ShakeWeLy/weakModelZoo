@@ -619,3 +619,91 @@ def test_slim_detect_cv2_asymhead_real_ultralytics() -> None:
     with torch.no_grad():
         out = ym.model(torch.zeros(1, 3, 640, 640))
     assert out[0].shape[0] == 1
+
+
+@pytest.mark.parametrize(
+    "variant,use_gate,use_scale,use_rep,use_sem",
+    [
+        ("17_base", False, False, False, False),
+        ("17a_gate", True, False, False, False),
+        ("17b_scale", False, True, False, False),
+        ("17c_rep", False, False, True, False),
+        ("17d_sem", False, False, False, True),
+    ],
+)
+def test_dual_shared_17_variants_real_ultralytics(
+    tmp_path: Path,
+    variant: str,
+    use_gate: bool,
+    use_scale: bool,
+    use_rep: bool,
+    use_sem: bool,
+) -> None:
+    """Verify #17/#17a/#17b/#17c/#17d: tying, NWD preflight, best.pt save/reload, fuse, and ONNX export."""
+    pytest.importorskip("ultralytics")
+    import copy
+    from ultralytics import YOLO
+    from ultralytics.nn.modules.conv import RepConv as ULRepConv
+    from ultralytics.utils.loss import v8DetectionLoss
+    import ultralytics.utils.loss as ul_loss
+    import ultralytics.utils.tal as ul_tal
+    from src.models.detection.YOLO.ultralytics_heads import (
+        DualSharedDetect,
+        SemanticGuidedConcat,
+        install_dual_shared_detect,
+        install_p2_semantic_gate,
+    )
+
+    ym = YOLO(str(PROJECT_DIR / "baselines" / "specs" / "yolo11n-p23-lite5.yaml"))
+    if use_sem:
+        g_info = install_p2_semantic_gate(ym.model)
+        assert isinstance(ym.model.model[18], SemanticGuidedConcat)
+        assert g_info["gate_params"] > 0
+    d_info = install_dual_shared_detect(
+        ym.model,
+        c_mid=32,
+        use_task_gate=use_gate,
+        use_scale=use_scale,
+        use_repconv=use_rep,
+    )
+    det = ym.model.model[-1]
+    assert isinstance(det, DualSharedDetect)
+    assert d_info["model_unique_params_pre_fuse"] < 870_000
+
+    # Verify cross-scale weight tying & independent per-scale BN
+    if use_rep:
+        assert isinstance(det.shared_stem[0], ULRepConv)
+        assert det.shared_stem[1].conv1.conv.weight is det.shared_stem[0].conv1.conv.weight
+        assert det.shared_stem[1].conv2.conv.weight is det.shared_stem[0].conv2.conv.weight
+        assert det.shared_stem[1].bn is not det.shared_stem[0].bn
+        assert det.cv2[1][0].conv1.conv.weight is det.cv2[0][0].conv1.conv.weight
+        assert det.cv3[1][0].conv1.conv.weight is det.cv3[0][0].conv1.conv.weight
+    else:
+        assert det.shared_stem[1].conv.weight is det.shared_stem[0].conv.weight
+        assert det.shared_stem[1].bn is not det.shared_stem[0].bn
+        assert det.cv2[1][0].conv.weight is det.cv2[0][0].conv.weight
+        assert det.cv3[1][0].conv.weight is det.cv3[0][0].conv.weight
+    assert det.cv2[1][1].weight is det.cv2[0][1].weight
+    assert det.cv3[1][1].weight is det.cv3[0][1].weight
+
+    # Full 2-batch cached NWD preflight + backward
+    preflight_verify_nwd(ym.model, v8DetectionLoss, ul_loss, ul_tal, nwd_weight=0.25, nwd_c=12.0)
+
+    # Simulate Ultralytics best.pt checkpoint save (.half()) -> YOLO(best.pt) reload -> fuse -> 640x640 forward
+    pt_path = tmp_path / f"{variant}_best.pt"
+    torch.save({"model": copy.deepcopy(ym.model).eval().half()}, pt_path)
+    reloaded = YOLO(str(pt_path))
+    m_fused = reloaded.model.float().eval().fuse()
+    if use_rep:
+        assert hasattr(m_fused.model[-1].shared_stem[0], "conv")
+        assert not hasattr(m_fused.model[-1].shared_stem[0], "conv1")
+    x = torch.zeros(1, 3, 640, 640)
+    with torch.no_grad():
+        out = m_fused(x)
+    assert out[0].shape == (1, 5, 32000)
+
+    # Verify ONNX export works cleanly on fused deploy model
+    m_fused.model[-1].export = True
+    onnx_path = tmp_path / f"{variant}.onnx"
+    torch.onnx.export(m_fused, x, str(onnx_path), opset_version=17, input_names=["images"], output_names=["output0"])
+    assert onnx_path.is_file() and onnx_path.stat().st_size > 100_000

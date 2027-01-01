@@ -17,6 +17,11 @@
 #   #14 yolo11n_p23_lite5_clsstd_nwd050 (~1.00M, #11 + 真 NWD w=0.50)              测 NWD w=0.50 vs 0.25
 #   #15 yolo11n_p23_lite5_shared_std_nwd025 (~0.90M, #13 + P2/P3 共享检测头卷积权重 Std) 测共享权重降参+正则化
 #   #16 yolo11n_p23_lite5_asymhead_nwd025   (~0.91M, ~6.7G, #13 + cv2 64->32 轻回归密分类非对称头) 测降算力+提速
+#   #17  yolo11n_p23_lite5_dualshared_nwd025       (~0.85M, ~5.9G, 双共享半解耦头: P2/P3 + Box/Cls 共用 s0)
+#   #17a yolo11n_p23_lite5_dualshared_gate_nwd025  (#17 + Task-Adaptive Gate 缓解跨任务冲突)
+#   #17b yolo11n_p23_lite5_dualshared_scale_nwd025 (#17 + FCOS 可学习尺度因子 Scale_i 缓解跨尺度失配)
+#   #17c yolo11n_p23_lite5_dualshared_rep_nwd025   (#17 + 训练期重参数化 RepConv 零推理开销增容)
+#   #17d yolo11n_p23_lite5_dualshared_sem_nwd025   (#17 + FPN P2 入口 layer 18 语义引导门控去噪)
 #
 # 用法（仓库根目录）：
 #   # 默认 --fast 跑全 6 组（RTX 4090 约 65~75 min）：
@@ -81,6 +86,11 @@ RUN_P23_CLSSTD_NWD025="${RUN_P23_CLSSTD_NWD025:-1}"
 RUN_P23_CLSSTD_NWD050="${RUN_P23_CLSSTD_NWD050:-1}"
 RUN_P23_SHARED_STD_NWD025="${RUN_P23_SHARED_STD_NWD025:-1}"
 RUN_P23_ASYMHEAD_NWD025="${RUN_P23_ASYMHEAD_NWD025:-1}"
+RUN_17_BASE="${RUN_17_BASE:-1}"
+RUN_17A_GATE="${RUN_17A_GATE:-1}"
+RUN_17B_SCALE="${RUN_17B_SCALE:-1}"
+RUN_17C_REP="${RUN_17C_REP:-1}"
+RUN_17D_SEM="${RUN_17D_SEM:-1}"
 RUN_YOLO11N="${RUN_YOLO11N:-1}"
 RUN_YOLO11S="${RUN_YOLO11S:-1}"
 RUN_YOLOV8N="${RUN_YOLOV8N:-1}"
@@ -93,7 +103,7 @@ FAILED=()
 log "============================================================"
 log "Official Ultralytics YOLO11n-P2 探索队列启动 (PID=$$)"
 log "FAST=$FAST | EPOCHS=$EPOCHS | BATCH=$BATCH | WORKERS=$WORKERS | AMP=$AMP | SEED=$SEED | EXPORT_AFTER=$EXPORT_AFTER | FORCE=$FORCE"
-log "JOBS: base=$RUN_P2_BASE nwd=$RUN_P2_NWD p2_only=$RUN_P2_ONLY lite5=$RUN_LITE5 lite5_nwd=$RUN_LITE5_NWD clsstd_nwd=$RUN_CLSSTD_NWD w64=$RUN_W64 p2_lite5=$RUN_P2_LITE5 p23_lite5=$RUN_P23_LITE5 p2spd=$RUN_P2SPD p23_clsstd=$RUN_P23_CLSSTD p23_w64=$RUN_P23_W64 p23_clsstd_nwd025=$RUN_P23_CLSSTD_NWD025 p23_clsstd_nwd050=$RUN_P23_CLSSTD_NWD050 p23_shared_std_nwd025=$RUN_P23_SHARED_STD_NWD025 p23_asymhead_nwd025=$RUN_P23_ASYMHEAD_NWD025 | y11n=$RUN_YOLO11N y11s=$RUN_YOLO11S v8n=$RUN_YOLOV8N v10n=$RUN_YOLOV10N"
+log "JOBS: base=$RUN_P2_BASE nwd=$RUN_P2_NWD p2_only=$RUN_P2_ONLY lite5=$RUN_LITE5 lite5_nwd=$RUN_LITE5_NWD clsstd_nwd=$RUN_CLSSTD_NWD w64=$RUN_W64 p2_lite5=$RUN_P2_LITE5 p23_lite5=$RUN_P23_LITE5 p2spd=$RUN_P2SPD p23_clsstd=$RUN_P23_CLSSTD p23_w64=$RUN_P23_W64 nwd025=$RUN_P23_CLSSTD_NWD025 nwd050=$RUN_P23_CLSSTD_NWD050 shared=$RUN_P23_SHARED_STD_NWD025 asym=$RUN_P23_ASYMHEAD_NWD025 | 17=$RUN_17_BASE 17a=$RUN_17A_GATE 17b=$RUN_17B_SCALE 17c=$RUN_17C_REP 17d=$RUN_17D_SEM | y11n=$RUN_YOLO11N y11s=$RUN_YOLO11S v8n=$RUN_YOLOV8N v10n=$RUN_YOLOV10N"
 log "DATA_DIR=$DATA_DIR | PYTHON_BIN=$PYTHON_BIN"
 log "============================================================"
 
@@ -143,6 +153,7 @@ run_job() {
   local cls_std="$5"
   local shared_head="${6:-0}"
   local box_c2="${7:-0}"
+  local extra_flags="${8:-}"
 
   local done_dir
   if [[ "$FORCE" != "1" ]] && done_dir="$(has_completed_ext "$model_name" "$FAST")"; then
@@ -159,13 +170,18 @@ run_job() {
   [[ "$cls_std" == "1" ]] && cmd+=(--cls-std)
   [[ "$box_c2" != "0" ]] && cmd+=(--box-c2 "$box_c2")
   [[ "$shared_head" == "1" ]] && cmd+=(--shared-head)
+  if [[ -n "$extra_flags" ]]; then
+    # shellcheck disable=SC2206
+    local extra_arr=($extra_flags)
+    cmd+=("${extra_arr[@]}")
+  fi
   [[ "$AMP" == "1" ]] && cmd+=(--amp)
   [[ "$FAST" == "1" ]] && cmd+=(--fast)
   [[ "$EXPORT_AFTER" == "1" ]] && cmd+=(--export-trt)
 
   local t0
   t0="$(date +%s)"
-  log "[START] $label (model=$model_name, nwd=$nwd_w, cls_std=$cls_std, box_c2=$box_c2, shared_head=$shared_head, ep=$EPOCHS, fast=$FAST)"
+  log "[START] $label (model=$model_name, nwd=$nwd_w, cls_std=$cls_std, box_c2=$box_c2, shared_head=$shared_head, extra='$extra_flags', ep=$EPOCHS, fast=$FAST)"
   if "${cmd[@]}" >> "$QUEUE_LOG" 2>&1; then
     local dt=$(( $(date +%s) - t0 ))
     log "[DONE] $label in ${dt}s"
@@ -192,6 +208,11 @@ run_job() {
 [[ "$RUN_P23_CLSSTD_NWD050" == "1" ]]     && run_job "#14_yolo11n_p23_lite5_clsstd_nwd050"     "yolo11n_p23_lite5_clsstd_nwd050"     "$SPECS_DIR/yolo11n-p23-lite5.yaml"     "0.5"  "1" "0"
 [[ "$RUN_P23_SHARED_STD_NWD025" == "1" ]] && run_job "#15_yolo11n_p23_lite5_shared_std_nwd025" "yolo11n_p23_lite5_shared_std_nwd025" "$SPECS_DIR/yolo11n-p23-lite5.yaml"     "0.25" "1" "1" "0"
 [[ "$RUN_P23_ASYMHEAD_NWD025" == "1" ]]   && run_job "#16_yolo11n_p23_lite5_asymhead_nwd025"   "yolo11n_p23_lite5_asymhead_nwd025"   "$SPECS_DIR/yolo11n-p23-lite5.yaml"     "0.25" "1" "0" "32"
+[[ "$RUN_17_BASE" == "1" ]]               && run_job "#17_dualshared"                          "yolo11n_p23_lite5_dualshared_nwd025"       "$SPECS_DIR/yolo11n-p23-lite5.yaml" "0.25" "0" "0" "0" "--dual-shared-head"
+[[ "$RUN_17A_GATE" == "1" ]]              && run_job "#17a_dualshared_gate"                    "yolo11n_p23_lite5_dualshared_gate_nwd025"  "$SPECS_DIR/yolo11n-p23-lite5.yaml" "0.25" "0" "0" "0" "--dual-shared-head --task-gate"
+[[ "$RUN_17B_SCALE" == "1" ]]             && run_job "#17b_dualshared_scale"                   "yolo11n_p23_lite5_dualshared_scale_nwd025" "$SPECS_DIR/yolo11n-p23-lite5.yaml" "0.25" "0" "0" "0" "--dual-shared-head --head-scale"
+[[ "$RUN_17C_REP" == "1" ]]               && run_job "#17c_dualshared_rep"                     "yolo11n_p23_lite5_dualshared_rep_nwd025"   "$SPECS_DIR/yolo11n-p23-lite5.yaml" "0.25" "0" "0" "0" "--dual-shared-head --head-repconv"
+[[ "$RUN_17D_SEM" == "1" ]]               && run_job "#17d_dualshared_sem"                     "yolo11n_p23_lite5_dualshared_sem_nwd025"   "$SPECS_DIR/yolo11n-p23-lite5.yaml" "0.25" "0" "0" "0" "--dual-shared-head --p2-sem-gate"
 [[ "$RUN_YOLO11N" == "1" ]]    && run_job "B1_yolo11n_true"                   "yolo11n_true"                   "yolo11n.yaml"                             "0.0" "0"
 [[ "$RUN_YOLO11S" == "1" ]]    && run_job "B2_yolo11s_true"                   "yolo11s_true"                   "yolo11s.yaml"                             "0.0" "0"
 [[ "$RUN_YOLOV8N" == "1" ]]    && run_job "B3_yolov8n_true"                   "yolov8n_true"                   "yolov8n.yaml"                             "0.0" "0"
@@ -224,7 +245,12 @@ items = [
     ("#13 #11 + true NWD (w=0.25)",      "yolo11n_p23_lite5_clsstd_nwd025",     want_fast),
     ("#14 #11 + true NWD (w=0.50)",      "yolo11n_p23_lite5_clsstd_nwd050",     want_fast),
     ("#15 #13 + shared P2/P3 Std head",  "yolo11n_p23_lite5_shared_std_nwd025", want_fast),
-    ("#16 #13 + slim cv2=32 (AsymHead)", "yolo11n_p23_lite5_asymhead_nwd025",   want_fast),
+    ("#16 #13 + slim cv2=32 (AsymHead)", "yolo11n_p23_lite5_asymhead_nwd025",         want_fast),
+    ("#17 DualShared Head (32ch)",       "yolo11n_p23_lite5_dualshared_nwd025",       want_fast),
+    ("#17a #17 + Task-Adaptive Gate",    "yolo11n_p23_lite5_dualshared_gate_nwd025",  want_fast),
+    ("#17b #17 + FCOS Scale_i",          "yolo11n_p23_lite5_dualshared_scale_nwd025", want_fast),
+    ("#17c #17 + RepConv",               "yolo11n_p23_lite5_dualshared_rep_nwd025",   want_fast),
+    ("#17d #17 + P3->P2 Semantic Gate",  "yolo11n_p23_lite5_dualshared_sem_nwd025",   want_fast),
     ("#12 #9 + Neck P2=64",              "yolo11n_p23_lite5_w64",           want_fast),
     ("#3 yolo11n_p2_only (1-head)",      "yolo11n_p2_only",                 want_fast),
     ("#4 yolo11n_p2_only_lite5 (1-head)","yolo11n_p2_only_lite5",           want_fast),

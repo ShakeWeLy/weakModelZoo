@@ -613,6 +613,11 @@ def main() -> int:
     parser.add_argument("--cls-std", action="store_true", help="Replace Detect.cv3 DW+PW with standard Conv3x3x2")
     parser.add_argument("--box-c2", type=int, default=0, help="Slim Detect.cv2 intermediate channels (e.g. 32); 0 keeps default")
     parser.add_argument("--shared-head", action="store_true", help="Share Detect cv2+cv3 conv weights across heads with per-scale BN")
+    parser.add_argument("--dual-shared-head", action="store_true", help="Install #17 Cross-Scale Semi-Decoupled DualSharedDetect head")
+    parser.add_argument("--task-gate", action="store_true", help="#17a: add TaskAdaptiveGate inside DualSharedDetect")
+    parser.add_argument("--head-scale", action="store_true", help="#17b: add FCOS learnable per-level Box Scale_i inside DualSharedDetect")
+    parser.add_argument("--head-repconv", action="store_true", help="#17c: use training-time RepConv inside DualSharedDetect")
+    parser.add_argument("--p2-sem-gate", action="store_true", help="#17d: replace FPN P2 entry layer 18 Concat with P3->P2 SemanticGuidedConcat")
     parser.add_argument("--cls-gain", type=float, default=None)
     parser.add_argument("--box-gain", type=float, default=None)
     parser.add_argument("--dfl-gain", type=float, default=None)
@@ -669,18 +674,66 @@ def main() -> int:
     cls_std = bool(args.cls_std)
     box_c2 = int(args.box_c2)
     shared_head = bool(args.shared_head)
+    dual_shared_head = bool(args.dual_shared_head)
+    task_gate = bool(args.task_gate)
+    head_scale = bool(args.head_scale)
+    head_repconv = bool(args.head_repconv)
+    p2_sem_gate = bool(args.p2_sem_gate)
+    if (task_gate or head_scale or head_repconv) and not dual_shared_head:
+        raise ValueError("--task-gate / --head-scale / --head-repconv require --dual-shared-head")
+    if dual_shared_head and (cls_std or box_c2 > 0 or shared_head):
+        raise ValueError("--dual-shared-head already replaces Detect; do not combine with --cls-std/--box-c2/--shared-head")
+
     cls_std_info: dict[str, Any] = {}
     box_c2_info: dict[str, Any] = {}
     shared_head_info: dict[str, Any] = {}
+    dual_shared_info: dict[str, Any] = {}
+    p2_sem_gate_info: dict[str, Any] = {}
+
+    if dual_shared_head or p2_sem_gate:
+        from src.models.detection.YOLO.ultralytics_heads import (
+            install_dual_shared_detect,
+            install_p2_semantic_gate,
+        )
+
+    def _apply_arch_mods(m: torch.nn.Module) -> dict[str, dict[str, Any]]:
+        out: dict[str, dict[str, Any]] = {
+            "cls_std": {},
+            "box_c2": {},
+            "shared_head": {},
+            "dual_shared": {},
+            "p2_sem_gate": {},
+        }
+        if p2_sem_gate:
+            out["p2_sem_gate"] = install_p2_semantic_gate(m)
+        if dual_shared_head:
+            out["dual_shared"] = install_dual_shared_detect(
+                m,
+                c_mid=32,
+                use_task_gate=task_gate,
+                use_scale=head_scale,
+                use_repconv=head_repconv,
+            )
+        else:
+            if cls_std:
+                out["cls_std"] = replace_detect_cv3_with_std_conv(m, ULConv)
+            if box_c2 > 0:
+                out["box_c2"] = slim_detect_cv2_channels(m, ULConv, box_c2)
+            if shared_head:
+                out["shared_head"] = share_detect_head_convs(m, ULConv)
+        return out
 
     _RUNTIME_ATTRS = ("init_criterion", "criterion", "_nwd_live_stats", "_cls_std_info")
 
     class CustomDetectionTrainer(DetectionTrainer):
         def get_model(self, cfg=None, weights=None, verbose=True):
             m = super().get_model(cfg=cfg, weights=weights, verbose=verbose)
-            self._saved_cls_std_info = replace_detect_cv3_with_std_conv(m, ULConv) if cls_std else {}
-            self._saved_box_c2_info = slim_detect_cv2_channels(m, ULConv, box_c2) if box_c2 > 0 else {}
-            self._saved_shared_head_info = share_detect_head_convs(m, ULConv) if shared_head else {}
+            infos = _apply_arch_mods(m)
+            self._saved_cls_std_info = infos["cls_std"]
+            self._saved_box_c2_info = infos["box_c2"]
+            self._saved_shared_head_info = infos["shared_head"]
+            self._saved_dual_shared_info = infos["dual_shared"]
+            self._saved_p2_sem_gate_info = infos["p2_sem_gate"]
             orig_init_crit = m.init_criterion
             live_stats: list[dict[str, int]] = []
             self._saved_nwd_stats = live_stats
@@ -716,18 +769,27 @@ def main() -> int:
     raw_spec = Path(args.ultralytics_spec)
     spec = str(raw_spec.resolve()) if raw_spec.exists() else str(args.ultralytics_spec)
     probe = YOLO(spec)
-    if cls_std:
-        replace_detect_cv3_with_std_conv(probe.model, ULConv)
-    if box_c2 > 0:
-        slim_detect_cv2_channels(probe.model, ULConv, box_c2)
-    if shared_head:
-        share_detect_head_convs(probe.model, ULConv)
+    _apply_arch_mods(probe.model)
     init_params = sum(p.numel() for p in probe.model.parameters())
+    tags = "".join(
+        [
+            "+NWD" if nwd_weight > 0 else "",
+            "+clsStd" if cls_std else "",
+            f"+boxC{box_c2}" if box_c2 > 0 else "",
+            "+sharedHead" if shared_head else "",
+            "+dualShared" if dual_shared_head else "",
+            "+taskGate" if task_gate else "",
+            "+scale" if head_scale else "",
+            "+rep" if head_repconv else "",
+            "+p2SemGate" if p2_sem_gate else "",
+        ]
+    )
     print(
-        f"=== [Ultralytics YOLO{'+NWD' if nwd_weight > 0 else ''}{'+clsStd' if cls_std else ''}"
-        f"{f'+boxC{box_c2}' if box_c2 > 0 else ''}{'+sharedHead' if shared_head else ''}] "
+        f"=== [Ultralytics YOLO{tags}] "
         f"model={args.model} spec={spec} init_params={init_params:,} ({init_params/1e6:.3f}M) "
-        f"nwd_w={nwd_weight} nwd_c={nwd_c} cls_std={cls_std} box_c2={box_c2} shared_head={shared_head} ep={args.epochs} fast={args.fast} ===",
+        f"nwd_w={nwd_weight} nwd_c={nwd_c} cls_std={cls_std} box_c2={box_c2} shared_head={shared_head} "
+        f"dual_shared={dual_shared_head} gate={task_gate} scale={head_scale} rep={head_repconv} p2_sem={p2_sem_gate} "
+        f"ep={args.epochs} fast={args.fast} ===",
         flush=True,
     )
     if nwd_weight > 0.0:
@@ -779,6 +841,8 @@ def main() -> int:
     cls_std_info = getattr(trainer, "_saved_cls_std_info", {})
     box_c2_info = getattr(trainer, "_saved_box_c2_info", {})
     shared_head_info = getattr(trainer, "_saved_shared_head_info", {})
+    dual_shared_info = getattr(trainer, "_saved_dual_shared_info", {})
+    p2_sem_gate_info = getattr(trainer, "_saved_p2_sem_gate_info", {})
     if nwd_weight > 0.0:
         live_stats = getattr(trainer, "_saved_nwd_stats", [])
         total_tal = sum(s.get("tal_calls", 0) for s in live_stats)
@@ -848,6 +912,10 @@ def main() -> int:
         "box_c2_info": box_c2_info,
         "shared_head": shared_head,
         "shared_head_info": shared_head_info,
+        "dual_shared_head": dual_shared_head,
+        "dual_shared_info": dual_shared_info,
+        "p2_sem_gate": p2_sem_gate,
+        "p2_sem_gate_info": p2_sem_gate_info,
         "cls_gain": args.cls_gain,
         "run_name": run_dir.name,
         "data_dir": str(data_dir),
