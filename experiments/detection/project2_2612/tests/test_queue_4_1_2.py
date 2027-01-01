@@ -501,3 +501,26 @@ def test_step2_yamls_parse_and_forward_simulation() -> None:
     shapes_spd, ch_spd = build_and_run("yolo11n-p2spd.yaml")
     assert ch_spd == [64, 128, 256]
     assert shapes_spd == [(1, 5, 80, 80), (1, 5, 40, 40), (1, 5, 20, 20)]
+
+
+def test_real_ultralytics_preflight_all_specs() -> None:
+    """Run real Ultralytics 8.4.x model build, cls_std replacement, and 2-batch cached NWD preflight."""
+    pytest.importorskip("ultralytics")
+    from ultralytics import YOLO
+    from ultralytics.nn.modules.conv import Conv as ULConv
+    from ultralytics.utils.loss import v8DetectionLoss
+    import ultralytics.utils.loss as ul_loss
+    import ultralytics.utils.tal as ul_tal
+
+    for sp in (
+        "yolo11n-p2.yaml",
+        "yolo11n-p2-only.yaml",
+        "yolo11n-p2-only-lite5.yaml",
+        "yolo11n-p2-lite5.yaml",
+        "yolo11n-p23-lite5.yaml",
+        "yolo11n-p2spd.yaml",
+    ):
+        ym = YOLO(str(PROJECT_DIR / "baselines" / "specs" / sp))
+        preflight_verify_nwd(ym.model, v8DetectionLoss, ul_loss, ul_tal, nwd_weight=0.5, nwd_c=12.0)
+        replace_detect_cv3_with_std_conv(ym.model, ULConv)
+        preflight_verify_nwd(ym.model, v8DetectionLoss, ul_loss, ul_tal, nwd_weight=0.5, nwd_c=12.0)

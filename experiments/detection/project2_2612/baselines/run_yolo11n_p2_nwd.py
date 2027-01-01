@@ -288,13 +288,13 @@ def preflight_verify_nwd(model: torch.nn.Module, loss_cls: Any, loss_mod: Any, t
     model.train()
     try:
         x = torch.randn(2, 3, 128, 128, device=dev)
-        # Small 8x8 px target in normalized xywh (0.5, 0.5, 8/128, 8/128)
+        # Small 10~12px targets centered on (60,60) & (36,76) so both stride=4 and stride=8 models have in-GT anchors
         batch = {
             "img": x,
             "batch_idx": torch.tensor([0, 1], device=dev, dtype=torch.float32),
             "cls": torch.tensor([[0.0], [0.0]], device=dev, dtype=torch.float32),
             "bboxes": torch.tensor(
-                [[0.5, 0.5, 8.0 / 128.0, 8.0 / 128.0], [0.3, 0.6, 6.0 / 128.0, 6.0 / 128.0]],
+                [[60.0 / 128.0, 60.0 / 128.0, 12.0 / 128.0, 12.0 / 128.0], [36.0 / 128.0, 76.0 / 128.0, 10.0 / 128.0, 10.0 / 128.0]],
                 device=dev,
                 dtype=torch.float32,
             ),
@@ -322,7 +322,9 @@ def preflight_verify_nwd(model: torch.nn.Module, loss_cls: Any, loss_mod: Any, t
         l_nwd, items_nwd = crit_nwd(preds, batch)
         nwd_d = _loss_items_to_dict(items_nwd)
         # Second call with identical shape verifies cached stride_tensor path (Ultralytics caches make_anchors after call 1)
-        _, items_nwd_cached = crit_nwd(preds.detach(), batch)
+        with torch.no_grad():
+            preds_cached = model(x)
+            _, items_nwd_cached = crit_nwd(preds_cached, batch)
         nwd_cached_d = _loss_items_to_dict(items_nwd_cached)
         loss_scalar = sum(v.sum() for v in l_nwd.values()) if isinstance(l_nwd, dict) else l_nwd.sum()
         if not torch.isfinite(loss_scalar):
