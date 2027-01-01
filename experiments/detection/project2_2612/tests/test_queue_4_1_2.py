@@ -23,6 +23,7 @@ from baselines.run_yolo11n_p2_nwd import (  # noqa: E402
     bbox_nwd_xyxy,
     fix_single_head_assigner_stride,
     patch_v8_detection_loss_nwd,
+    preflight_verify_nwd,
     replace_detect_cv3_with_std_conv,
     restore_model_runtime_attrs,
     strip_model_runtime_attrs,
@@ -317,3 +318,64 @@ def test_write_random_fast_train_list(tmp_path: Path) -> None:
     assert s1["boxes"] == 20
     assert s1["tiny_max_lt16_pct"] == pytest.approx(100.0 * s1["prefix_counts"]["02"] / 20.0, abs=0.02)
     assert s1["txt_path"] == str(p1) and s2["prefix_counts"] == s1["prefix_counts"]
+
+
+@pytest.mark.parametrize("return_dict", [True, False])
+def test_preflight_verify_nwd_dict_and_tensor_items(return_dict: bool) -> None:
+    def fake_bbox_iou(b1: torch.Tensor, b2: torch.Tensor, xywh: bool = False, CIoU: bool = True) -> torch.Tensor:
+        return torch.full((b1.shape[0], 1), 0.2, device=b1.device, dtype=b1.dtype)
+
+    def fake_make_anchors(feats, stride, grid_cell_offset=0.5):
+        return torch.zeros((1, 2)), torch.tensor([[4.0]])
+
+    loss_mod = types.SimpleNamespace(bbox_iou=fake_bbox_iou, make_anchors=fake_make_anchors)
+    tal_mod = types.SimpleNamespace(bbox_iou=fake_bbox_iou)
+
+    class MockAssigner:
+        def __init__(self) -> None:
+            self.stride = [4.0]
+
+        def iou_calculation(self, gt_bboxes: torch.Tensor, pd_bboxes: torch.Tensor) -> torch.Tensor:
+            return torch.full((gt_bboxes.shape[0],), 0.1, dtype=gt_bboxes.dtype)
+
+    class MockBboxLoss(nn.Module):
+        def forward(self, pred_dist, pred_bboxes, anchor_points, target_bboxes, target_scores, target_scores_sum, fg_mask):
+            iou = loss_mod.bbox_iou(pred_bboxes[fg_mask], target_bboxes[fg_mask], xywh=False, CIoU=True)
+            return (1.0 - iou).mean(), torch.tensor(0.0)
+
+    class MockCrit:
+        def __init__(self, _model) -> None:
+            self.stride = torch.tensor([4.0])
+            self.assigner = MockAssigner()
+            self.bbox_loss = MockBboxLoss()
+
+        def __call__(self, preds, batch):
+            ap, st = loss_mod.make_anchors(preds, self.stride, 0.5)
+            gt_px = torch.tensor([[10.0, 10.0, 18.0, 18.0]])
+            pd_px = torch.tensor([[14.0, 10.0, 22.0, 18.0]])
+            _ = self.assigner.iou_calculation(gt_px, pd_px)
+            lb, ld = self.bbox_loss(
+                None,
+                pd_px.unsqueeze(0) / st[0:1].unsqueeze(0),
+                ap,
+                gt_px.unsqueeze(0) / st[0:1].unsqueeze(0),
+                torch.ones((1, 1, 1)),
+                torch.tensor(1.0),
+                torch.tensor([[True]]),
+            )
+            total = lb * preds.sum() * 0.0 + lb
+            items = {"box": lb.detach(), "cls": torch.tensor(0.5), "dfl": ld.detach()} if return_dict else torch.stack([lb.detach(), torch.tensor(0.5), ld.detach()])
+            return total, items
+
+    class TinyModel(nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.p = nn.Conv2d(3, 1, 1)
+            self.args = {"box": 7.5}
+
+        def forward(self, x: torch.Tensor) -> torch.Tensor:
+            return self.p(x)
+
+    m = TinyModel()
+    preflight_verify_nwd(m, MockCrit, loss_mod, tal_mod, nwd_weight=0.5, nwd_c=12.0)
+    assert isinstance(m.args, dict)

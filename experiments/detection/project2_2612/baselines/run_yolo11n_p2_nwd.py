@@ -248,6 +248,26 @@ def restore_model_runtime_attrs(model: Any, saved: dict[str, Any]) -> None:
         model.__dict__.update(saved)
 
 
+def _loss_items_to_dict(items: Any) -> dict[str, torch.Tensor]:
+    """Normalize Ultralytics loss_items (Tensor in older versions, dict in 8.4.253+) to a float dict."""
+    if isinstance(items, dict):
+        return {
+            str(k): (v.detach().float() if torch.is_tensor(v) else torch.tensor(float(v)))
+            for k, v in items.items()
+        }
+    if torch.is_tensor(items):
+        flat = items.detach().float().reshape(-1)
+        names = ("box", "cls", "dfl")
+        return {names[i] if i < len(names) else f"item_{i}": flat[i] for i in range(flat.numel())}
+    raise TypeError(f"Unsupported loss_items type: {type(items).__name__}")
+
+
+def _loss_items_max_abs_diff(a: dict[str, torch.Tensor], b: dict[str, torch.Tensor]) -> float:
+    if set(a.keys()) != set(b.keys()):
+        raise RuntimeError(f"loss_items keys mismatch: {sorted(a.keys())} vs {sorted(b.keys())}")
+    return max(float((a[k] - b[k]).abs().max().item()) for k in a)
+
+
 def preflight_verify_nwd(model: torch.nn.Module, loss_cls: Any, loss_mod: Any, tal_mod: Any, nwd_weight: float, nwd_c: float) -> None:
     """Verify patched NWD loss on a tiny synthetic batch before starting training."""
     dev = next(model.parameters()).device
@@ -275,12 +295,14 @@ def preflight_verify_nwd(model: torch.nn.Module, loss_cls: Any, loss_mod: Any, t
         crit_ref = loss_cls(model)
         fix_single_head_assigner_stride(crit_ref)
         l_ref, items_ref = crit_ref(preds, batch)
+        ref_d = _loss_items_to_dict(items_ref)
 
         crit_zero = loss_cls(model)
         fix_single_head_assigner_stride(crit_zero)
         patch_v8_detection_loss_nwd(crit_zero, loss_mod=loss_mod, tal_mod=tal_mod, nwd_weight=0.0, nwd_c=nwd_c)
         l_zero, items_zero = crit_zero(preds, batch)
-        diff_zero = float((items_ref - items_zero).abs().max().item())
+        zero_d = _loss_items_to_dict(items_zero)
+        diff_zero = _loss_items_max_abs_diff(ref_d, zero_d)
         if diff_zero > 1e-5:
             raise RuntimeError(f"NWD preflight failed: w=0.0 differs from vanilla by {diff_zero:.3e}")
 
@@ -290,21 +312,25 @@ def preflight_verify_nwd(model: torch.nn.Module, loss_cls: Any, loss_mod: Any, t
             crit_nwd, loss_mod=loss_mod, tal_mod=tal_mod, nwd_weight=nwd_weight, nwd_c=nwd_c
         )
         l_nwd, items_nwd = crit_nwd(preds, batch)
-        loss_scalar = l_nwd.sum()
+        nwd_d = _loss_items_to_dict(items_nwd)
+        loss_scalar = sum(v.sum() for v in l_nwd.values()) if isinstance(l_nwd, dict) else l_nwd.sum()
         if not torch.isfinite(loss_scalar):
             raise RuntimeError(f"NWD preflight produced non-finite loss: {items_nwd}")
         if stats["tal_calls"] <= 0 or stats["box_calls"] <= 0:
             raise RuntimeError(f"NWD preflight hooks were not triggered: stats={stats}")
-        box_diff = float((items_nwd[0] - items_ref[0]).abs().item())
+        box_key = "box" if "box" in ref_d else next(iter(ref_d.keys()))
+        box_ref = float(ref_d[box_key].item())
+        box_nwd = float(nwd_d[box_key].item())
+        box_diff = abs(box_nwd - box_ref)
         if nwd_weight > 0.0 and box_diff <= 1e-6:
             raise RuntimeError(
-                f"NWD preflight failed: box loss unchanged (ref={items_ref[0].item():.5f}, nwd={items_nwd[0].item():.5f})"
+                f"NWD preflight failed: box loss unchanged (ref={box_ref:.5f}, nwd={box_nwd:.5f})"
             )
         loss_scalar.backward()
         model.zero_grad(set_to_none=True)
         print(
             f"[NWD preflight OK] w={nwd_weight} C={nwd_c} | tal_calls={stats['tal_calls']} box_calls={stats['box_calls']} "
-            f"| w=0 diff={diff_zero:.2e} | box CIoU={items_ref[0].item():.4f} -> CIoU+NWD={items_nwd[0].item():.4f}",
+            f"| w=0 diff={diff_zero:.2e} | {box_key} CIoU={box_ref:.4f} -> CIoU+NWD={box_nwd:.4f}",
             flush=True,
         )
     finally:
