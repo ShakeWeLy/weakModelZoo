@@ -28,6 +28,7 @@ from baselines.run_yolo11n_p2_nwd import (  # noqa: E402
     replace_detect_cv3_with_std_conv,
     restore_model_runtime_attrs,
     share_detect_head_convs,
+    slim_detect_cv2_channels,
     strip_model_runtime_attrs,
     write_random_fast_train_list,
 )
@@ -590,4 +591,30 @@ def test_share_detect_head_convs_real_ultralytics() -> None:
     m_copy.eval().fuse()
     with torch.no_grad():
         out = m_copy(torch.zeros(1, 3, 640, 640))
+    assert out[0].shape[0] == 1
+
+
+def test_slim_detect_cv2_asymhead_real_ultralytics() -> None:
+    """Verify #16 Asymmetric Task-Head (cls_std + slim cv2=32ch): params, bias_init, NWD preflight, fuse."""
+    pytest.importorskip("ultralytics")
+    from ultralytics import YOLO
+    from ultralytics.nn.modules.conv import Conv as ULConv
+    from ultralytics.utils.loss import v8DetectionLoss
+    import ultralytics.utils.loss as ul_loss
+    import ultralytics.utils.tal as ul_tal
+
+    ym = YOLO(str(PROJECT_DIR / "baselines" / "specs" / "yolo11n-p23-lite5.yaml"))
+    replace_detect_cv3_with_std_conv(ym.model, ULConv)
+    before = sum(p.numel() for p in ym.model.parameters())
+    info = slim_detect_cv2_channels(ym.model, ULConv, 32)
+    after = sum(p.numel() for p in ym.model.parameters())
+    assert info["heads_slimmed"] == 2 and info["box_c2"] == 32
+    assert before - after > 85_000
+    det = ym.model.model[-1]
+    assert det.cv2[0][2].in_channels == 32 and det.cv2[0][2].out_channels == 64
+    assert torch.allclose(det.cv2[0][2].bias, torch.ones_like(det.cv2[0][2].bias))
+    preflight_verify_nwd(ym.model, v8DetectionLoss, ul_loss, ul_tal, nwd_weight=0.25, nwd_c=12.0)
+    ym.model.eval().fuse()
+    with torch.no_grad():
+        out = ym.model(torch.zeros(1, 3, 640, 640))
     assert out[0].shape[0] == 1

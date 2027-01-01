@@ -406,6 +406,57 @@ def replace_detect_cv3_with_std_conv(model: torch.nn.Module, conv_cls: Any) -> d
     return info
 
 
+def slim_detect_cv2_channels(model: torch.nn.Module, conv_cls: Any, box_c2: int) -> dict[str, Any]:
+    """Slim Detect.cv2 regression branch intermediate width (e.g. 64 -> 32) while keeping reg_max intact.
+
+    Pairs with --cls-std to form an Asymmetric Task-Head (slim 32ch box regression + dense 32ch cls).
+    """
+    if box_c2 <= 0:
+        raise ValueError(f"box_c2 must be positive, got {box_c2}")
+    detect = model.model[-1] if hasattr(model, "model") else model
+    if not hasattr(detect, "cv2"):
+        raise RuntimeError(f"Expected Detect head with cv2, got {type(detect).__name__}")
+
+    before = sum(p.numel() for p in detect.cv2.parameters())
+    slimmed = 0
+    for idx, seq in enumerate(detect.cv2):
+        if len(seq) != 3 or not isinstance(seq[2], torch.nn.Conv2d):
+            raise RuntimeError(f"Unexpected detect.cv2[{idx}] layout: {seq}")
+        s0_first, _ = _first_and_last_conv2d(seq[0])
+        c_in = s0_first.in_channels
+        c_out = seq[2].out_channels
+        new_s0 = conv_cls(c_in, box_c2, 3, 1)
+        new_s1 = conv_cls(box_c2, box_c2, 3, 1)
+        for blk in (new_s0, new_s1):
+            for sub in blk.modules():
+                if isinstance(sub, torch.nn.BatchNorm2d):
+                    sub.eps = 1e-3
+                    sub.momentum = 0.03
+        new_pred = torch.nn.Conv2d(box_c2, c_out, 1)
+        # Preserve Ultralytics Detect.bias_init() on cv2 output (constant 1.0)
+        if seq[2].bias is not None and new_pred.bias is not None:
+            with torch.no_grad():
+                new_pred.bias.copy_(seq[2].bias)
+        seq[0] = new_s0
+        seq[1] = new_s1
+        seq[2] = new_pred
+        slimmed += 1
+
+    after = sum(p.numel() for p in detect.cv2.parameters())
+    info = {
+        "heads_slimmed": slimmed,
+        "box_c2": int(box_c2),
+        "cv2_params_before": before,
+        "cv2_params_after": after,
+        "delta": after - before,
+    }
+    print(
+        f"[box_c2 OK] slimmed {slimmed} head(s) cv2 -> {box_c2}ch | params {before:,} -> {after:,} ({after-before:+,})",
+        flush=True,
+    )
+    return info
+
+
 def share_detect_head_convs(model: torch.nn.Module, conv_cls: Any) -> dict[str, Any]:
     """Share Conv3x3 (s0, s1) and 1x1 pred weights across Detect heads while keeping per-scale BN.
 
@@ -560,6 +611,7 @@ def main() -> int:
     parser.add_argument("--nwd-weight", type=float, default=0.5)
     parser.add_argument("--nwd-c", type=float, default=12.0)
     parser.add_argument("--cls-std", action="store_true", help="Replace Detect.cv3 DW+PW with standard Conv3x3x2")
+    parser.add_argument("--box-c2", type=int, default=0, help="Slim Detect.cv2 intermediate channels (e.g. 32); 0 keeps default")
     parser.add_argument("--shared-head", action="store_true", help="Share Detect cv2+cv3 conv weights across heads with per-scale BN")
     parser.add_argument("--cls-gain", type=float, default=None)
     parser.add_argument("--box-gain", type=float, default=None)
@@ -615,8 +667,10 @@ def main() -> int:
     nwd_weight = float(args.nwd_weight)
     nwd_c = float(args.nwd_c)
     cls_std = bool(args.cls_std)
+    box_c2 = int(args.box_c2)
     shared_head = bool(args.shared_head)
     cls_std_info: dict[str, Any] = {}
+    box_c2_info: dict[str, Any] = {}
     shared_head_info: dict[str, Any] = {}
 
     _RUNTIME_ATTRS = ("init_criterion", "criterion", "_nwd_live_stats", "_cls_std_info")
@@ -625,6 +679,7 @@ def main() -> int:
         def get_model(self, cfg=None, weights=None, verbose=True):
             m = super().get_model(cfg=cfg, weights=weights, verbose=verbose)
             self._saved_cls_std_info = replace_detect_cv3_with_std_conv(m, ULConv) if cls_std else {}
+            self._saved_box_c2_info = slim_detect_cv2_channels(m, ULConv, box_c2) if box_c2 > 0 else {}
             self._saved_shared_head_info = share_detect_head_convs(m, ULConv) if shared_head else {}
             orig_init_crit = m.init_criterion
             live_stats: list[dict[str, int]] = []
@@ -663,13 +718,16 @@ def main() -> int:
     probe = YOLO(spec)
     if cls_std:
         replace_detect_cv3_with_std_conv(probe.model, ULConv)
+    if box_c2 > 0:
+        slim_detect_cv2_channels(probe.model, ULConv, box_c2)
     if shared_head:
         share_detect_head_convs(probe.model, ULConv)
     init_params = sum(p.numel() for p in probe.model.parameters())
     print(
-        f"=== [Ultralytics YOLO{'+NWD' if nwd_weight > 0 else ''}{'+clsStd' if cls_std else ''}{'+sharedHead' if shared_head else ''}] "
+        f"=== [Ultralytics YOLO{'+NWD' if nwd_weight > 0 else ''}{'+clsStd' if cls_std else ''}"
+        f"{f'+boxC{box_c2}' if box_c2 > 0 else ''}{'+sharedHead' if shared_head else ''}] "
         f"model={args.model} spec={spec} init_params={init_params:,} ({init_params/1e6:.3f}M) "
-        f"nwd_w={nwd_weight} nwd_c={nwd_c} cls_std={cls_std} shared_head={shared_head} ep={args.epochs} fast={args.fast} ===",
+        f"nwd_w={nwd_weight} nwd_c={nwd_c} cls_std={cls_std} box_c2={box_c2} shared_head={shared_head} ep={args.epochs} fast={args.fast} ===",
         flush=True,
     )
     if nwd_weight > 0.0:
@@ -719,6 +777,7 @@ def main() -> int:
     trainer = CustomDetectionTrainer(overrides=train_kwargs)
     trainer.train()
     cls_std_info = getattr(trainer, "_saved_cls_std_info", {})
+    box_c2_info = getattr(trainer, "_saved_box_c2_info", {})
     shared_head_info = getattr(trainer, "_saved_shared_head_info", {})
     if nwd_weight > 0.0:
         live_stats = getattr(trainer, "_saved_nwd_stats", [])
@@ -785,6 +844,8 @@ def main() -> int:
         "nwd_calls": {"tal": total_tal, "box": total_box},
         "cls_std": cls_std,
         "cls_std_info": cls_std_info,
+        "box_c2": box_c2,
+        "box_c2_info": box_c2_info,
         "shared_head": shared_head,
         "shared_head_info": shared_head_info,
         "cls_gain": args.cls_gain,
