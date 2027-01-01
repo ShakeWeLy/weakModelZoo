@@ -605,6 +605,7 @@ def test_slim_detect_cv2_asymhead_real_ultralytics() -> None:
 
     ym = YOLO(str(PROJECT_DIR / "baselines" / "specs" / "yolo11n-p23-lite5.yaml"))
     replace_detect_cv3_with_std_conv(ym.model, ULConv)
+    bias_before = ym.model.model[-1].cv2[0][2].bias.clone()
     before = sum(p.numel() for p in ym.model.parameters())
     info = slim_detect_cv2_channels(ym.model, ULConv, 32)
     after = sum(p.numel() for p in ym.model.parameters())
@@ -612,7 +613,7 @@ def test_slim_detect_cv2_asymhead_real_ultralytics() -> None:
     assert before - after > 85_000
     det = ym.model.model[-1]
     assert det.cv2[0][2].in_channels == 32 and det.cv2[0][2].out_channels == 64
-    assert torch.allclose(det.cv2[0][2].bias, torch.ones_like(det.cv2[0][2].bias))
+    assert torch.allclose(det.cv2[0][2].bias, bias_before)
     preflight_verify_nwd(ym.model, v8DetectionLoss, ul_loss, ul_tal, nwd_weight=0.25, nwd_c=12.0)
     ym.model.eval().fuse()
     with torch.no_grad():
