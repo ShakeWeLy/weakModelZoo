@@ -92,7 +92,7 @@ def patch_v8_detection_loss_nwd(
     w = float(nwd_weight)
     c = float(nwd_c)
     stats: dict[str, int] = {"tal_calls": 0, "box_calls": 0, "scale_checked": 0}
-    state: dict[str, Any] = {"stride_tensor": None}
+    state: dict[str, Any] = {"stride_tensor": None, "by_anchors": {}}
 
     # --- 1) Patch TAL assigner similarity (pixel xyxy) ---
     assigner = criterion.assigner
@@ -162,14 +162,18 @@ def patch_v8_detection_loss_nwd(
                 pred_dist, pred_bboxes, anchor_points, target_bboxes, target_scores, target_scores_sum, fg_mask, *a, **kw
             )
         n_anchors = pred_bboxes.shape[1]
-        st = getattr(criterion, "stride_tensor", None)
+        # Ultralytics 8.4.x passes stride_tensor directly as arg #9 (a[1]) or kw["stride"];
+        # older versions pass 7 args and rely on criterion.stride_tensor or make_anchors cache.
+        st = kw.get("stride") if "stride" in kw else (a[1] if len(a) >= 2 and torch.is_tensor(a[1]) else None)
         if not torch.is_tensor(st) or st.shape[0] != n_anchors:
-            st = state["stride_tensor"]
+            st = getattr(criterion, "stride_tensor", None)
+        if not torch.is_tensor(st) or st.shape[0] != n_anchors:
+            st = state["by_anchors"].get(n_anchors, state["stride_tensor"])
         if st is None or not torch.is_tensor(st) or st.shape[0] != n_anchors:
             raise RuntimeError(
                 f"NWD BboxLoss failed to resolve matching stride_tensor for {n_anchors} anchors "
                 f"(criterion.stride_tensor={type(getattr(criterion, 'stride_tensor', None)).__name__}, "
-                f"captured={None if state['stride_tensor'] is None else tuple(state['stride_tensor'].shape)})"
+                f"cached_shapes={sorted(state['by_anchors'].keys())})"
             )
         st_fg = st.unsqueeze(0).expand(pred_bboxes.shape[0], -1, -1)[fg_mask].to(pred_bboxes.device).float()
         saved_box_iou = loss_mod.bbox_iou
@@ -202,7 +206,9 @@ def patch_v8_detection_loss_nwd(
 
             def _capturing_ma(*ma_a: Any, **ma_kw: Any) -> Any:
                 ap, st = saved_ma(*ma_a, **ma_kw)
-                state["stride_tensor"] = st.detach()
+                st_det = st.detach()
+                state["stride_tensor"] = st_det
+                state["by_anchors"][int(st_det.shape[0])] = st_det
                 return ap, st
 
             loss_mod.make_anchors = _capturing_ma
@@ -382,6 +388,11 @@ def replace_detect_cv3_with_std_conv(model: torch.nn.Module, conv_cls: Any) -> d
             c0, _ = _first_and_last_conv2d(blk)
             if c0.groups != 1 or c0.kernel_size != (3, 3):
                 raise RuntimeError(f"cv3[{idx}].{nm} replacement failed: groups={c0.groups}, k={c0.kernel_size}")
+            # Match Ultralytics DetectionModel initialize_weights() BatchNorm2d hyperparameters (eps=1e-3, momentum=0.03)
+            for sub in blk.modules():
+                if isinstance(sub, torch.nn.BatchNorm2d):
+                    sub.eps = 1e-3
+                    sub.momentum = 0.03
         seq[0] = new_s0
         seq[1] = new_s1
         replaced += 1

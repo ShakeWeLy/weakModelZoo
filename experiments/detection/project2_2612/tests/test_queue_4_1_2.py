@@ -257,6 +257,8 @@ def test_replace_detect_cv3_with_std_conv() -> None:
     out.sum().backward()
     assert m.model[-1].cv3[0][0].conv.groups == 1
     assert m.model[-1].cv3[0][1].conv.groups == 1
+    assert m.model[-1].cv3[0][0].bn.eps == pytest.approx(1e-3)
+    assert m.model[-1].cv3[0][0].bn.momentum == pytest.approx(0.03)
 
 
 def test_single_head_stride_guard_and_runtime_attr_strip() -> None:
