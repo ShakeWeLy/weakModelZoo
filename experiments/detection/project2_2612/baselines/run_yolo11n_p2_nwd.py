@@ -208,10 +208,53 @@ def patch_v8_detection_loss_nwd(
     return stats
 
 
+def fix_single_head_assigner_stride(criterion: Any) -> bool:
+    """Guard Ultralytics 8.4.x TaskAlignedAssigner reading stride[1] on single-head P2 models.
+
+    Only pads assigner.stride in place ([s] -> [s, s]); leaves criterion.stride and
+    Detect.stride untouched so box decoding and ONNX/TRT export remain single-head.
+    """
+    assigner = getattr(criterion, "assigner", None)
+    if assigner is None or not hasattr(assigner, "stride"):
+        return False
+    st = assigner.stride
+    if isinstance(st, list) and len(st) == 1:
+        assigner.stride = [st[0], st[0]]
+    elif isinstance(st, tuple) and len(st) == 1:
+        assigner.stride = (st[0], st[0])
+    elif torch.is_tensor(st) and st.ndim == 1 and st.numel() == 1:
+        assigner.stride = torch.cat([st, st], dim=0)
+    else:
+        return False
+    print(f"[single-head guard] padded assigner.stride -> {assigner.stride}", flush=True)
+    return True
+
+
+def strip_model_runtime_attrs(model: Any, attrs: tuple[str, ...]) -> dict[str, Any]:
+    """Temporarily pop unpicklable closures/criterion objects from model.__dict__ before torch.save."""
+    saved: dict[str, Any] = {}
+    if model is None or not hasattr(model, "__dict__"):
+        return saved
+    for key in attrs:
+        if key in model.__dict__:
+            saved[key] = model.__dict__.pop(key)
+    return saved
+
+
+def restore_model_runtime_attrs(model: Any, saved: dict[str, Any]) -> None:
+    if model is not None and saved and hasattr(model, "__dict__"):
+        model.__dict__.update(saved)
+
+
 def preflight_verify_nwd(model: torch.nn.Module, loss_cls: Any, loss_mod: Any, tal_mod: Any, nwd_weight: float, nwd_c: float) -> None:
     """Verify patched NWD loss on a tiny synthetic batch before starting training."""
     dev = next(model.parameters()).device
     was_training = model.training
+    has_args = hasattr(model, "args")
+    orig_args = getattr(model, "args", None)
+    if isinstance(orig_args, dict):
+        merged = {"box": 7.5, "cls": 0.5, "dfl": 1.5, **orig_args}
+        model.args = types.SimpleNamespace(**merged)
     model.train()
     try:
         x = torch.randn(2, 3, 128, 128, device=dev)
@@ -228,9 +271,11 @@ def preflight_verify_nwd(model: torch.nn.Module, loss_cls: Any, loss_mod: Any, t
         }
         preds = model(x)
         crit_ref = loss_cls(model)
+        fix_single_head_assigner_stride(crit_ref)
         l_ref, items_ref = crit_ref(preds, batch)
 
         crit_zero = loss_cls(model)
+        fix_single_head_assigner_stride(crit_zero)
         patch_v8_detection_loss_nwd(crit_zero, loss_mod=loss_mod, tal_mod=tal_mod, nwd_weight=0.0, nwd_c=nwd_c)
         l_zero, items_zero = crit_zero(preds, batch)
         diff_zero = float((items_ref - items_zero).abs().max().item())
@@ -238,6 +283,7 @@ def preflight_verify_nwd(model: torch.nn.Module, loss_cls: Any, loss_mod: Any, t
             raise RuntimeError(f"NWD preflight failed: w=0.0 differs from vanilla by {diff_zero:.3e}")
 
         crit_nwd = loss_cls(model)
+        fix_single_head_assigner_stride(crit_nwd)
         stats = patch_v8_detection_loss_nwd(
             crit_nwd, loss_mod=loss_mod, tal_mod=tal_mod, nwd_weight=nwd_weight, nwd_c=nwd_c
         )
@@ -260,6 +306,8 @@ def preflight_verify_nwd(model: torch.nn.Module, loss_cls: Any, loss_mod: Any, t
             flush=True,
         )
     finally:
+        if has_args:
+            model.args = orig_args
         model.train(was_training)
 
 
@@ -355,17 +403,20 @@ def main() -> int:
     cls_std = bool(args.cls_std)
     cls_std_info: dict[str, Any] = {}
 
+    _RUNTIME_ATTRS = ("init_criterion", "criterion", "_nwd_live_stats", "_cls_std_info")
+
     class CustomDetectionTrainer(DetectionTrainer):
         def get_model(self, cfg=None, weights=None, verbose=True):
             m = super().get_model(cfg=cfg, weights=weights, verbose=verbose)
-            if cls_std:
-                m._cls_std_info = replace_detect_cv3_with_std_conv(m, ULConv)
-            if nwd_weight > 0.0:
-                orig_init_crit = m.init_criterion
-                live_stats: list[dict[str, int]] = []
+            self._saved_cls_std_info = replace_detect_cv3_with_std_conv(m, ULConv) if cls_std else {}
+            orig_init_crit = m.init_criterion
+            live_stats: list[dict[str, int]] = []
+            self._saved_nwd_stats = live_stats
 
-                def _init_nwd_criterion():
-                    crit = orig_init_crit()
+            def _init_custom_criterion():
+                crit = orig_init_crit()
+                fix_single_head_assigner_stride(crit)
+                if nwd_weight > 0.0:
                     st = patch_v8_detection_loss_nwd(
                         crit, loss_mod=ul_loss, tal_mod=ul_tal, nwd_weight=nwd_weight, nwd_c=nwd_c
                     )
@@ -374,11 +425,21 @@ def main() -> int:
                         f"[NWD hook attached] w={nwd_weight} C={nwd_c} criterion={type(crit).__name__}",
                         flush=True,
                     )
-                    return crit
+                return crit
 
-                m.init_criterion = _init_nwd_criterion
-                m._nwd_live_stats = live_stats
+            m.init_criterion = _init_custom_criterion
             return m
+
+        def save_model(self):
+            # Strip unpicklable closure/criterion objects from model & EMA before torch.save.
+            ema_model = getattr(getattr(self, "ema", None), "ema", None)
+            saved_m = strip_model_runtime_attrs(self.model, _RUNTIME_ATTRS)
+            saved_e = strip_model_runtime_attrs(ema_model, _RUNTIME_ATTRS)
+            try:
+                return super().save_model()
+            finally:
+                restore_model_runtime_attrs(self.model, saved_m)
+                restore_model_runtime_attrs(ema_model, saved_e)
 
     spec = str(Path(args.ultralytics_spec).resolve())
     probe = YOLO(spec)
@@ -433,20 +494,16 @@ def main() -> int:
         train_kwargs["dfl"] = float(args.dfl_gain)
 
     total_tal = total_box = 0
-    if nwd_weight > 0.0 or cls_std:
-        trainer = CustomDetectionTrainer(overrides=train_kwargs)
-        trainer.train()
-        cls_std_info = getattr(trainer.model, "_cls_std_info", {})
-        if nwd_weight > 0.0:
-            live_stats = getattr(trainer.model, "_nwd_live_stats", [])
-            total_tal = sum(s.get("tal_calls", 0) for s in live_stats)
-            total_box = sum(s.get("box_calls", 0) for s in live_stats)
-            print(f"[NWD train verified] total_tal_calls={total_tal:,} total_box_calls={total_box:,}", flush=True)
-            if total_tal == 0 or total_box == 0:
-                raise RuntimeError(f"Training completed without triggering NWD hooks! tal={total_tal} box={total_box}")
-    else:
-        vanilla_kwargs = {k: v for k, v in train_kwargs.items() if k != "model"}
-        YOLO(spec).train(**vanilla_kwargs)
+    trainer = CustomDetectionTrainer(overrides=train_kwargs)
+    trainer.train()
+    cls_std_info = getattr(trainer, "_saved_cls_std_info", {})
+    if nwd_weight > 0.0:
+        live_stats = getattr(trainer, "_saved_nwd_stats", [])
+        total_tal = sum(s.get("tal_calls", 0) for s in live_stats)
+        total_box = sum(s.get("box_calls", 0) for s in live_stats)
+        print(f"[NWD train verified] total_tal_calls={total_tal:,} total_box_calls={total_box:,}", flush=True)
+        if total_tal == 0 or total_box == 0:
+            raise RuntimeError(f"Training completed without triggering NWD hooks! tal={total_tal} box={total_box}")
 
     best_pt = run_dir / "ultralytics_train" / "weights" / "best.pt"
     if not best_pt.is_file():

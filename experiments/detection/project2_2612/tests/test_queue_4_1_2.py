@@ -21,8 +21,11 @@ if str(PROJECT_DIR) not in sys.path:
 
 from baselines.run_yolo11n_p2_nwd import (  # noqa: E402
     bbox_nwd_xyxy,
+    fix_single_head_assigner_stride,
     patch_v8_detection_loss_nwd,
     replace_detect_cv3_with_std_conv,
+    restore_model_runtime_attrs,
+    strip_model_runtime_attrs,
 )
 from src.models.detection.YOLO.box import bbox_nwd  # noqa: E402
 from trainer import build_model  # noqa: E402
@@ -251,3 +254,35 @@ def test_replace_detect_cv3_with_std_conv() -> None:
     out.sum().backward()
     assert m.model[-1].cv3[0][0].conv.groups == 1
     assert m.model[-1].cv3[0][1].conv.groups == 1
+
+
+def test_single_head_stride_guard_and_runtime_attr_strip() -> None:
+    import pickle
+
+    # list / tuple / 1D tensor all padded without mutating criterion.stride
+    for st_in, exp_out in [([4.0], [4.0, 4.0]), ((4.0,), (4.0, 4.0)), (torch.tensor([4.0]), torch.tensor([4.0, 4.0]))]:
+        assigner = types.SimpleNamespace(stride=st_in)
+        crit = types.SimpleNamespace(stride=torch.tensor([4.0]), assigner=assigner)
+        assert fix_single_head_assigner_stride(crit) is True
+        if torch.is_tensor(exp_out):
+            assert torch.equal(assigner.stride, exp_out)
+        else:
+            assert assigner.stride == exp_out
+        assert crit.stride.numel() == 1
+
+    # multi-head untouched
+    mh_crit = types.SimpleNamespace(assigner=types.SimpleNamespace(stride=[4.0, 8.0, 16.0, 32.0]))
+    assert fix_single_head_assigner_stride(mh_crit) is False
+    assert mh_crit.assigner.stride == [4.0, 8.0, 16.0, 32.0]
+
+    # unpicklable local closure stripped before pickle & restored afterwards
+    mod = nn.Linear(4, 2)
+    def _local_closure():
+        return 1
+    mod.init_criterion = _local_closure
+    saved = strip_model_runtime_attrs(mod, ("init_criterion", "criterion"))
+    raw = pickle.dumps(mod)
+    assert len(raw) > 0
+    assert "init_criterion" not in mod.__dict__
+    restore_model_runtime_attrs(mod, saved)
+    assert mod.init_criterion is _local_closure
