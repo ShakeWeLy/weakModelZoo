@@ -293,14 +293,15 @@ def preflight_verify_nwd(model: torch.nn.Module, loss_cls: Any, loss_mod: Any, t
         model.args = types.SimpleNamespace(**merged)
     model.train()
     try:
-        x = torch.randn(2, 3, 128, 128, device=dev)
-        # Small 10~12px targets centered on (60,60) & (36,76) so both stride=4 and stride=8 models have in-GT anchors
+        gen = torch.Generator().manual_seed(0)
+        x = torch.randn((2, 3, 128, 128), generator=gen).to(device=dev, dtype=torch.float32)
+        # 20~24px targets cover >=9 anchors even on 3-head stride=8 models (preventing zero-overlap box_loss=0)
         batch = {
             "img": x,
             "batch_idx": torch.tensor([0, 1], device=dev, dtype=torch.float32),
             "cls": torch.tensor([[0.0], [0.0]], device=dev, dtype=torch.float32),
             "bboxes": torch.tensor(
-                [[60.0 / 128.0, 60.0 / 128.0, 12.0 / 128.0, 12.0 / 128.0], [36.0 / 128.0, 76.0 / 128.0, 10.0 / 128.0, 10.0 / 128.0]],
+                [[64.0 / 128.0, 64.0 / 128.0, 24.0 / 128.0, 24.0 / 128.0], [36.0 / 128.0, 76.0 / 128.0, 20.0 / 128.0, 20.0 / 128.0]],
                 device=dev,
                 dtype=torch.float32,
             ),

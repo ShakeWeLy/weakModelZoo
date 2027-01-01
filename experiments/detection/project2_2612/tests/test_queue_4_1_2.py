@@ -537,6 +537,7 @@ def test_real_ultralytics_preflight_all_specs() -> None:
         "yolo11n-p2-only-lite5.yaml",
         "yolo11n-p2-lite5.yaml",
         "yolo11n-p23-lite5.yaml",
+        "yolo11n-p23-lite5-w64.yaml",
         "yolo11n-p2spd.yaml",
     ):
         ym = YOLO(str(PROJECT_DIR / "baselines" / "specs" / sp))
