@@ -8,6 +8,9 @@
 #   #5  yolo11n_p2_only_lite5_nwd      (0.847M, 单头 P2, lite5, CIoU+NWD)   测 0.85M 单头 + NWD
 #   #6  yolo11n_p2_only_lite5_clsstd_nwd (0.863M, #5 的 cv3 改普通 Conv3x3x2) 测去掉 DW+PW 是否解决分类偏弱
 #   (可选 RUN_W64=1) #7 yolo11n_p2_only_lite5_w64_nwd (0.888M, Neck P2 32->64)
+#   #8  yolo11n_p2_lite5               (~1.48M, 四头 P2~P5, lite5, CIoU)    测 4 头 + Lite5
+#   #9  yolo11n_p23_lite5              (~0.92M, 双头 P2+P3 + 浅层 PAN, lite5, CIoU) 测 2 头 + Lite5 (4头->2头->1头阶梯)
+#   #10 yolo11n_p2spd                  (~2.73M, 三头 P3~P5 + P2->SPD->P3, CIoU) 测 P2 无损下采样融进 P3 替代 P2 头
 #
 # 用法（仓库根目录）：
 #   # 默认 --fast 跑全 6 组（RTX 4090 约 65~75 min）：
@@ -63,6 +66,9 @@ RUN_LITE5="${RUN_LITE5:-1}"
 RUN_LITE5_NWD="${RUN_LITE5_NWD:-1}"
 RUN_CLSSTD_NWD="${RUN_CLSSTD_NWD:-1}"
 RUN_W64="${RUN_W64:-0}"
+RUN_P2_LITE5="${RUN_P2_LITE5:-1}"
+RUN_P23_LITE5="${RUN_P23_LITE5:-1}"
+RUN_P2SPD="${RUN_P2SPD:-1}"
 RUN_YOLO11N="${RUN_YOLO11N:-1}"
 RUN_YOLO11S="${RUN_YOLO11S:-1}"
 RUN_YOLOV8N="${RUN_YOLOV8N:-1}"
@@ -75,7 +81,7 @@ FAILED=()
 log "============================================================"
 log "Official Ultralytics YOLO11n-P2 探索队列启动 (PID=$$)"
 log "FAST=$FAST | EPOCHS=$EPOCHS | BATCH=$BATCH | WORKERS=$WORKERS | AMP=$AMP | SEED=$SEED | EXPORT_AFTER=$EXPORT_AFTER | FORCE=$FORCE"
-log "JOBS: base=$RUN_P2_BASE nwd=$RUN_P2_NWD p2_only=$RUN_P2_ONLY lite5=$RUN_LITE5 lite5_nwd=$RUN_LITE5_NWD clsstd_nwd=$RUN_CLSSTD_NWD w64=$RUN_W64 | y11n=$RUN_YOLO11N y11s=$RUN_YOLO11S v8n=$RUN_YOLOV8N v10n=$RUN_YOLOV10N"
+log "JOBS: base=$RUN_P2_BASE nwd=$RUN_P2_NWD p2_only=$RUN_P2_ONLY lite5=$RUN_LITE5 lite5_nwd=$RUN_LITE5_NWD clsstd_nwd=$RUN_CLSSTD_NWD w64=$RUN_W64 p2_lite5=$RUN_P2_LITE5 p23_lite5=$RUN_P23_LITE5 p2spd=$RUN_P2SPD | y11n=$RUN_YOLO11N y11s=$RUN_YOLO11S v8n=$RUN_YOLOV8N v10n=$RUN_YOLOV10N"
 log "DATA_DIR=$DATA_DIR | PYTHON_BIN=$PYTHON_BIN"
 log "============================================================"
 
@@ -161,6 +167,9 @@ run_job() {
 [[ "$RUN_LITE5_NWD" == "1" ]]  && run_job "#5_yolo11n_p2_only_lite5_nwd"      "yolo11n_p2_only_lite5_nwd"      "$SPECS_DIR/yolo11n-p2-only-lite5.yaml"    "0.5" "0"
 [[ "$RUN_CLSSTD_NWD" == "1" ]] && run_job "#6_yolo11n_p2_only_lite5_clsstd"   "yolo11n_p2_only_lite5_clsstd_nwd" "$SPECS_DIR/yolo11n-p2-only-lite5.yaml"  "0.5" "1"
 [[ "$RUN_W64" == "1" ]]        && run_job "#7_yolo11n_p2_only_lite5_w64_nwd"  "yolo11n_p2_only_lite5_w64_nwd"  "$SPECS_DIR/yolo11n-p2-only-lite5-w64.yaml" "0.5" "0"
+[[ "$RUN_P2_LITE5" == "1" ]]   && run_job "#8_yolo11n_p2_lite5"               "yolo11n_p2_lite5"               "$SPECS_DIR/yolo11n-p2-lite5.yaml"         "0.0" "0"
+[[ "$RUN_P23_LITE5" == "1" ]]  && run_job "#9_yolo11n_p23_lite5"              "yolo11n_p23_lite5"              "$SPECS_DIR/yolo11n-p23-lite5.yaml"        "0.0" "0"
+[[ "$RUN_P2SPD" == "1" ]]      && run_job "#10_yolo11n_p2spd"                 "yolo11n_p2spd"                  "$SPECS_DIR/yolo11n-p2spd.yaml"            "0.0" "0"
 [[ "$RUN_YOLO11N" == "1" ]]    && run_job "B1_yolo11n_true"                   "yolo11n_true"                   "yolo11n.yaml"                             "0.0" "0"
 [[ "$RUN_YOLO11S" == "1" ]]    && run_job "B2_yolo11s_true"                   "yolo11s_true"                   "yolo11s.yaml"                             "0.0" "0"
 [[ "$RUN_YOLOV8N" == "1" ]]    && run_job "B3_yolov8n_true"                   "yolov8n_true"                   "yolov8n.yaml"                             "0.0" "0"
@@ -184,10 +193,13 @@ items = [
     ("B2 yolo11s_true (3-head)",         "yolo11s_true",                    want_fast),
     ("B3 yolov8n_true (3-head)",         "yolov8n_true",                    want_fast),
     ("B4 yolov10n_true (3-head)",        "yolov10n_true",                   want_fast),
-    ("#1 yolo11n_p2",                    "yolo11n_p2",                      want_fast),
+    ("#10 yolo11n_p2spd (3-head P2->P3)","yolo11n_p2spd",                   want_fast),
+    ("#1 yolo11n_p2 (4-head)",           "yolo11n_p2",                      want_fast),
     ("#2 yolo11n_p2 + NWD",              "yolo11n_p2_nwd",                  want_fast),
-    ("#3 yolo11n_p2_only",               "yolo11n_p2_only",                 want_fast),
-    ("#4 yolo11n_p2_only_lite5",         "yolo11n_p2_only_lite5",           want_fast),
+    ("#8 yolo11n_p2_lite5 (4-head)",     "yolo11n_p2_lite5",                want_fast),
+    ("#9 yolo11n_p23_lite5 (2-head)",    "yolo11n_p23_lite5",               want_fast),
+    ("#3 yolo11n_p2_only (1-head)",      "yolo11n_p2_only",                 want_fast),
+    ("#4 yolo11n_p2_only_lite5 (1-head)","yolo11n_p2_only_lite5",           want_fast),
     ("#5 yolo11n_p2_only_lite5 + NWD",   "yolo11n_p2_only_lite5_nwd",       want_fast),
     ("#6 #5 + cls Std Conv3x3x2",        "yolo11n_p2_only_lite5_clsstd_nwd", want_fast),
     ("#7 #5 + Neck P2=64",               "yolo11n_p2_only_lite5_w64_nwd",   want_fast),

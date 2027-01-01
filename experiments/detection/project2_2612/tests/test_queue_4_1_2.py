@@ -6,6 +6,7 @@ import sys
 import tomllib
 import types
 from pathlib import Path
+from typing import Any
 
 import pytest
 import torch
@@ -379,3 +380,117 @@ def test_preflight_verify_nwd_dict_and_tensor_items(return_dict: bool) -> None:
     m = TinyModel()
     preflight_verify_nwd(m, MockCrit, loss_mod, tal_mod, nwd_weight=0.5, nwd_c=12.0)
     assert isinstance(m.args, dict)
+
+
+def test_step2_yamls_parse_and_forward_simulation() -> None:
+    """Simulate Ultralytics parse_model + _predict_once on all specs (incl. Focus/SPD 3-input Concat)."""
+    from src.models.detection.YOLO.common import Conv, SPPF
+    from src.models.detection.YOLO.yolo11_common import C2PSA, C3k2, SPDConv
+    from src.models.detection.YOLO.yolov8 import make_divisible
+
+    class SimConcat(nn.Module):
+        def __init__(self, dimension: int = 1) -> None:
+            super().__init__()
+            self.d = dimension
+
+        def forward(self, xs: list[torch.Tensor]) -> torch.Tensor:
+            return torch.cat(xs, self.d)
+
+    class SimDetect(nn.Module):
+        def __init__(self, nc: int, ch: list[int]) -> None:
+            super().__init__()
+            self.nc = nc
+            self.ch = list(ch)
+            self.proj = nn.ModuleList([nn.Conv2d(c, nc + 4, 1) for c in ch])
+
+        def forward(self, xs: list[torch.Tensor]) -> list[torch.Tensor]:
+            return [p(x) for p, x in zip(self.proj, xs)]
+
+    def build_and_run(spec_name: str) -> tuple[list[tuple[int, ...]], list[int]]:
+        spec_p = PROJECT_DIR / "baselines" / "specs" / spec_name
+        assert spec_p.stem.startswith("yolo11n-"), f"Filename must keep yolo11n- prefix for scale 'n': {spec_name}"
+        d = yaml.safe_load(spec_p.read_text(encoding="utf-8"))
+        depth, width, max_ch = d["scales"]["n"]
+        nc = int(d["nc"])
+        ch: list[int] = [3]
+        layers = nn.ModuleList()
+        save: set[int] = set()
+
+        for i, (f, n, m_name, raw_args) in enumerate(d["backbone"] + d["head"]):
+            args = [nc if a == "nc" else (None if a == "None" else a) for a in raw_args]
+            n_rep = max(round(n * depth), 1) if n > 1 else n
+            if m_name == "Conv":
+                c1 = ch[f]
+                c2 = make_divisible(min(args[0], max_ch) * width, 8)
+                mod: nn.Module = Conv(c1, c2, *args[1:])
+            elif m_name == "Focus":
+                c1 = ch[f]
+                c2 = make_divisible(min(args[0], max_ch) * width, 8)
+                k = args[1] if len(args) > 1 else 1
+                # Ultralytics Focus(c1, c2, k=3) is operator-identical to SPDConv(c1, c2, k=3)
+                mod = SPDConv(c1, c2, k=k)
+            elif m_name == "C3k2":
+                c1 = ch[f]
+                c2 = make_divisible(min(args[0], max_ch) * width, 8)
+                c3k = bool(args[1]) if len(args) > 1 else False
+                e = float(args[2]) if len(args) > 2 else 0.5
+                mod = C3k2(c1, c2, n=n_rep, c3k=c3k, e=e)
+            elif m_name == "SPPF":
+                c1 = ch[f]
+                c2 = make_divisible(min(args[0], max_ch) * width, 8)
+                mod = SPPF(c1, c2, args[1])
+            elif m_name == "C2PSA":
+                c1 = ch[f]
+                c2 = make_divisible(min(args[0], max_ch) * width, 8)
+                assert c1 == c2
+                mod = C2PSA(c1, n=n_rep)
+            elif m_name == "nn.Upsample":
+                c2 = ch[f]
+                mod = nn.Upsample(size=args[0], scale_factor=args[1], mode=args[2])
+            elif m_name == "Concat":
+                c2 = sum(ch[x] for x in f)
+                mod = SimConcat(args[0])
+            elif m_name == "Detect":
+                in_chs = [ch[x] for x in f]
+                c2 = 0
+                mod = SimDetect(args[0], in_chs)
+            else:
+                raise AssertionError(f"Unexpected module {m_name} in {spec_name}")
+
+            mod.i = i  # type: ignore[attr-defined]
+            mod.f = f  # type: ignore[attr-defined]
+            f_list = [f] if isinstance(f, int) else list(f)
+            save.update(x % i for x in f_list if x != -1)
+            layers.append(mod)
+            if i == 0:
+                ch = []
+            ch.append(c2)
+
+        x: Any = torch.zeros(1, 3, 640, 640)
+        y: list[Any] = []
+        with torch.no_grad():
+            for mod in layers:
+                mf = mod.f  # type: ignore[attr-defined]
+                mi = mod.i  # type: ignore[attr-defined]
+                if mf != -1:
+                    x = y[mf] if isinstance(mf, int) else [x if j == -1 else y[j] for j in mf]
+                x = mod(x)
+                y.append(x if mi in save else None)
+        det_mod = layers[-1]
+        assert isinstance(det_mod, SimDetect)
+        return [tuple(t.shape) for t in x], det_mod.ch
+
+    # 1) 4-head + Lite5: P2/4 (160), P3/8 (80), P4/16 (40), P5/32 (20) with Detect ch [32, 64, 128, 128]
+    shapes_p2_l5, ch_p2_l5 = build_and_run("yolo11n-p2-lite5.yaml")
+    assert ch_p2_l5 == [32, 64, 128, 128]
+    assert shapes_p2_l5 == [(1, 5, 160, 160), (1, 5, 80, 80), (1, 5, 40, 40), (1, 5, 20, 20)]
+
+    # 2) 2-head P2+P3 + Lite5: P2/4 (160), P3/8 (80) with Detect ch [32, 64]
+    shapes_p23_l5, ch_p23_l5 = build_and_run("yolo11n-p23-lite5.yaml")
+    assert ch_p23_l5 == [32, 64]
+    assert shapes_p23_l5 == [(1, 5, 160, 160), (1, 5, 80, 80)]
+
+    # 3) 3-head P3~P5 + P2->SPD(Focus)->P3: P3/8 (80), P4/16 (40), P5/32 (20) with Detect ch [64, 128, 256]
+    shapes_spd, ch_spd = build_and_run("yolo11n-p2spd.yaml")
+    assert ch_spd == [64, 128, 256]
+    assert shapes_spd == [(1, 5, 80, 80), (1, 5, 40, 40), (1, 5, 20, 20)]
