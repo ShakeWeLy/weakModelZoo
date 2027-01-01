@@ -225,23 +225,25 @@ def test_replace_detect_cv3_with_std_conv() -> None:
     class FakeDetect(nn.Module):
         def __init__(self, ch: list[int], nc: int = 1) -> None:
             super().__init__()
+            c3 = max(ch[0], min(nc, 100))
             self.cv3 = nn.ModuleList(
                 nn.Sequential(
-                    nn.Sequential(FakeConv(x, x, 3, g=x), FakeConv(x, x, 1)),
-                    nn.Sequential(FakeConv(x, x, 3, g=x), FakeConv(x, x, 1)),
-                    nn.Conv2d(x, nc, 1),
+                    nn.Sequential(FakeConv(x, x, 3, g=x), FakeConv(x, c3, 1)),
+                    nn.Sequential(FakeConv(c3, c3, 3, g=c3), FakeConv(c3, c3, 1)),
+                    nn.Conv2d(c3, nc, 1),
                 )
                 for x in ch
             )
             with torch.no_grad():
-                self.cv3[0][2].bias.fill_(-5.123)
+                for head_seq in self.cv3:
+                    head_seq[2].bias.fill_(-5.123)
 
     class FakeModel(nn.Module):
-        def __init__(self) -> None:
+        def __init__(self, ch: list[int]) -> None:
             super().__init__()
-            self.model = nn.ModuleList([nn.Identity(), FakeDetect([32])])
+            self.model = nn.ModuleList([nn.Identity(), FakeDetect(ch)])
 
-    m = FakeModel()
+    m = FakeModel([32])
     final_bias_before = m.model[-1].cv3[0][2].bias.clone()
     info = replace_detect_cv3_with_std_conv(m, FakeConv)
     assert info["heads_replaced"] == 1
@@ -257,6 +259,16 @@ def test_replace_detect_cv3_with_std_conv() -> None:
     out.sum().backward()
     assert m.model[-1].cv3[0][0].conv.groups == 1
     assert m.model[-1].cv3[0][1].conv.groups == 1
+
+    # Also verify 2-head P2+P3 [32, 64] (c3=32) for #11 yolo11n_p23_lite5_clsstd
+    m2 = FakeModel([32, 64])
+    info2 = replace_detect_cv3_with_std_conv(m2, FakeConv)
+    assert info2["heads_replaced"] == 2
+    assert m2.model[-1].cv3[0](torch.randn(2, 32, 16, 16)).shape == (2, 1, 16, 16)
+    assert m2.model[-1].cv3[1](torch.randn(2, 64, 8, 8)).shape == (2, 1, 8, 8)
+    assert m2.model[-1].cv3[1][0].conv.in_channels == 64
+    assert m2.model[-1].cv3[1][0].conv.out_channels == 32
+    assert m2.model[-1].cv3[1][0].conv.groups == 1
     assert m.model[-1].cv3[0][0].bn.eps == pytest.approx(1e-3)
     assert m.model[-1].cv3[0][0].bn.momentum == pytest.approx(0.03)
 
@@ -503,6 +515,11 @@ def test_step2_yamls_parse_and_forward_simulation() -> None:
     shapes_spd, ch_spd = build_and_run("yolo11n-p2spd.yaml")
     assert ch_spd == [64, 128, 256]
     assert shapes_spd == [(1, 5, 80, 80), (1, 5, 40, 40), (1, 5, 20, 20)]
+
+    # 4) 2-head P2+P3 + Lite5 + Neck P2 widened to 64ch (#12): Detect ch [64, 64]
+    shapes_p23_w64, ch_p23_w64 = build_and_run("yolo11n-p23-lite5-w64.yaml")
+    assert ch_p23_w64 == [64, 64]
+    assert shapes_p23_w64 == [(1, 5, 160, 160), (1, 5, 80, 80)]
 
 
 def test_real_ultralytics_preflight_all_specs() -> None:
