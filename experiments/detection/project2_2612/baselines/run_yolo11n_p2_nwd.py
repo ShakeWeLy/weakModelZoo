@@ -13,9 +13,11 @@ from __future__ import annotations
 
 import argparse
 import json
+import random
 import sys
 import time
 import types
+from collections import Counter
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -352,6 +354,69 @@ def replace_detect_cv3_with_std_conv(model: torch.nn.Module, conv_cls: Any) -> d
     return info
 
 
+_IMG_EXTS = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
+
+
+def write_random_fast_train_list(
+    data_dir: Path,
+    run_dir: Path,
+    *,
+    fraction: float = 0.2,
+    seed: int = 42,
+    img_size: int = 640,
+) -> tuple[Path, dict[str, Any]]:
+    """Build a deterministic random subset txt list so Ultralytics does NOT take a biased prefix slice."""
+    if not (0.0 < fraction <= 1.0):
+        raise ValueError(f"fraction must be in (0, 1], got {fraction}")
+    img_dir = (data_dir / "images" / "train").resolve()
+    lbl_dir = (data_dir / "labels" / "train").resolve()
+    if "images" not in img_dir.parts:
+        raise RuntimeError(f"Expected 'images' directory component for Ultralytics label lookup: {img_dir}")
+    all_imgs = sorted(p for p in img_dir.iterdir() if p.is_file() and p.suffix.lower() in _IMG_EXTS)
+    if not all_imgs:
+        raise RuntimeError(f"No training images found under {img_dir}")
+    k = max(1, min(len(all_imgs), int(round(len(all_imgs) * float(fraction)))))
+    rng = random.Random(int(seed))
+    picked = sorted(rng.sample(all_imgs, k))
+    pct = int(round(fraction * 100))
+    txt_path = (run_dir / f"train_fast{pct}.txt").resolve()
+    txt_path.write_text("\n".join(str(p) for p in picked) + "\n", encoding="utf-8")
+
+    # Quick sanity stats: sequence prefix coverage & <16px share (max(w, h) in img_size px)
+    prefixes = Counter(p.stem[:2] for p in picked)
+    n_boxes = n_tiny = 0
+    for p in picked:
+        lp = lbl_dir / f"{p.stem}.txt"
+        if not lp.is_file():
+            continue
+        for line in lp.read_text(encoding="utf-8").splitlines():
+            parts = line.strip().split()
+            if len(parts) < 5:
+                continue
+            w_px = float(parts[3]) * float(img_size)
+            h_px = float(parts[4]) * float(img_size)
+            n_boxes += 1
+            if max(w_px, h_px) < 16.0:
+                n_tiny += 1
+    tiny_pct = (100.0 * n_tiny / n_boxes) if n_boxes else 0.0
+    stats = {
+        "total_images": len(all_imgs),
+        "picked_images": len(picked),
+        "fraction": float(fraction),
+        "seed": int(seed),
+        "prefix_counts": dict(sorted(prefixes.items())),
+        "boxes": n_boxes,
+        "tiny_max_lt16_pct": round(tiny_pct, 2),
+        "txt_path": str(txt_path),
+    }
+    print(
+        f"[fast random subset] {len(picked)}/{len(all_imgs)} imgs (frac={fraction}, seed={seed}) -> {txt_path.name} "
+        f"| prefixes={dict(sorted(prefixes.items()))} | boxes={n_boxes} | max(w,h)<16px={tiny_pct:.2f}%",
+        flush=True,
+    )
+    return txt_path, stats
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Train Ultralytics YOLO11n-P2 with optional CIoU+NWD and std Conv3x3 cv3")
     parser.add_argument("--model", required=True, help="Output folder name under baselines/external/")
@@ -373,6 +438,7 @@ def main() -> int:
     parser.add_argument("--close-mosaic", type=int, default=10)
     parser.add_argument("--amp", action="store_true")
     parser.add_argument("--fast", action="store_true")
+    parser.add_argument("--fast-fraction", type=float, default=0.2, help="Random subset fraction when --fast is set")
     parser.add_argument("--export-trt", action="store_true")
     parser.add_argument("--latency-warmup", type=int, default=20)
     parser.add_argument("--latency-runs", type=int, default=100)
@@ -397,6 +463,25 @@ def main() -> int:
     run_dir = out_group / run_name
     run_dir.mkdir(parents=True, exist_ok=True)
     data_yaml_p = _write_ultralytics_data_yaml(run_dir, data_dir, nc, names)
+    fast_stats: dict[str, Any] = {}
+    if args.fast:
+        fast_txt, fast_stats = write_random_fast_train_list(
+            data_dir, run_dir, fraction=float(args.fast_fraction), seed=int(args.seed), img_size=int(args.img_size)
+        )
+        data_yaml_p.write_text(
+            "\n".join(
+                [
+                    f"path: {data_dir.resolve()}",
+                    f"train: {fast_txt}",
+                    "val: images/val",
+                    "test: images/test",
+                    f"nc: {nc}",
+                    f"names: {names}",
+                ]
+            )
+            + "\n",
+            encoding="utf-8",
+        )
 
     nwd_weight = float(args.nwd_weight)
     nwd_c = float(args.nwd_c)
@@ -482,7 +567,9 @@ def main() -> int:
         "project": str(run_dir),
         "name": "ultralytics_train",
         "exist_ok": True,
-        "fraction": 0.2 if args.fast else 1.0,
+        # Random subset is handled via train_fast*.txt when --fast is set; keep fraction=1.0
+        # so Ultralytics never truncates to a biased sequential prefix slice.
+        "fraction": 1.0,
         "amp": bool(args.amp),
         "verbose": True,
     }
@@ -569,6 +656,8 @@ def main() -> int:
         "epochs": int(args.epochs),
         "amp": bool(args.amp),
         "fast": bool(args.fast),
+        "fast_mode": "random_subset" if args.fast else "full",
+        "fast_subset": fast_stats,
         "best_pt": str(best_pt),
         "cost": cost,
         "export": export_info,

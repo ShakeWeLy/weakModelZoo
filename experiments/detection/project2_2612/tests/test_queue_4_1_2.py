@@ -26,6 +26,7 @@ from baselines.run_yolo11n_p2_nwd import (  # noqa: E402
     replace_detect_cv3_with_std_conv,
     restore_model_runtime_attrs,
     strip_model_runtime_attrs,
+    write_random_fast_train_list,
 )
 from src.models.detection.YOLO.box import bbox_nwd  # noqa: E402
 from trainer import build_model  # noqa: E402
@@ -286,3 +287,33 @@ def test_single_head_stride_guard_and_runtime_attr_strip() -> None:
     assert "init_criterion" not in mod.__dict__
     restore_model_runtime_attrs(mod, saved)
     assert mod.init_criterion is _local_closure
+
+
+def test_write_random_fast_train_list(tmp_path: Path) -> None:
+    img_dir = tmp_path / "data" / "images" / "train"
+    lbl_dir = tmp_path / "data" / "labels" / "train"
+    img_dir.mkdir(parents=True)
+    lbl_dir.mkdir(parents=True)
+    for i in range(50):
+        stem = f"01{i:05d}"
+        (img_dir / f"{stem}.jpg").write_bytes(b"")
+        (lbl_dir / f"{stem}.txt").write_text("0 0.5 0.5 0.05 0.05\n", encoding="utf-8")  # 32px
+    for i in range(50):
+        stem = f"02{i:05d}"
+        (img_dir / f"{stem}.jpg").write_bytes(b"")
+        (lbl_dir / f"{stem}.txt").write_text("0 0.5 0.5 0.015 0.015\n", encoding="utf-8")  # 9.6px (<16px)
+
+    out1 = tmp_path / "run1"
+    out2 = tmp_path / "run2"
+    out1.mkdir(); out2.mkdir()
+    p1, s1 = write_random_fast_train_list(tmp_path / "data", out1, fraction=0.2, seed=42, img_size=640)
+    p2, s2 = write_random_fast_train_list(tmp_path / "data", out2, fraction=0.2, seed=42, img_size=640)
+    lines1 = p1.read_text(encoding="utf-8").splitlines()
+    lines2 = p2.read_text(encoding="utf-8").splitlines()
+    assert lines1 == lines2  # deterministic
+    assert len(lines1) == 20
+    assert s1["picked_images"] == 20 and s1["total_images"] == 100
+    assert set(s1["prefix_counts"].keys()) == {"01", "02"}  # not a biased prefix slice!
+    assert s1["boxes"] == 20
+    assert s1["tiny_max_lt16_pct"] == pytest.approx(100.0 * s1["prefix_counts"]["02"] / 20.0, abs=0.02)
+    assert s1["txt_path"] == str(p1) and s2["prefix_counts"] == s1["prefix_counts"]
