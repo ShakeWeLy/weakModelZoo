@@ -526,7 +526,8 @@ def main() -> int:
                 restore_model_runtime_attrs(self.model, saved_m)
                 restore_model_runtime_attrs(ema_model, saved_e)
 
-    spec = str(Path(args.ultralytics_spec).resolve())
+    raw_spec = Path(args.ultralytics_spec)
+    spec = str(raw_spec.resolve()) if raw_spec.exists() else str(args.ultralytics_spec)
     probe = YOLO(spec)
     if cls_std:
         replace_detect_cv3_with_std_conv(probe.model, ULConv)

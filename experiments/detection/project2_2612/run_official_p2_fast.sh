@@ -63,6 +63,10 @@ RUN_LITE5="${RUN_LITE5:-1}"
 RUN_LITE5_NWD="${RUN_LITE5_NWD:-1}"
 RUN_CLSSTD_NWD="${RUN_CLSSTD_NWD:-1}"
 RUN_W64="${RUN_W64:-0}"
+RUN_YOLO11N="${RUN_YOLO11N:-1}"
+RUN_YOLO11S="${RUN_YOLO11S:-1}"
+RUN_YOLOV8N="${RUN_YOLOV8N:-1}"
+RUN_YOLOV10N="${RUN_YOLOV10N:-1}"
 
 PASSED=()
 SKIPPED=()
@@ -71,7 +75,7 @@ FAILED=()
 log "============================================================"
 log "Official Ultralytics YOLO11n-P2 探索队列启动 (PID=$$)"
 log "FAST=$FAST | EPOCHS=$EPOCHS | BATCH=$BATCH | WORKERS=$WORKERS | AMP=$AMP | SEED=$SEED | EXPORT_AFTER=$EXPORT_AFTER | FORCE=$FORCE"
-log "JOBS: base=$RUN_P2_BASE nwd=$RUN_P2_NWD p2_only=$RUN_P2_ONLY lite5=$RUN_LITE5 lite5_nwd=$RUN_LITE5_NWD clsstd_nwd=$RUN_CLSSTD_NWD w64=$RUN_W64"
+log "JOBS: base=$RUN_P2_BASE nwd=$RUN_P2_NWD p2_only=$RUN_P2_ONLY lite5=$RUN_LITE5 lite5_nwd=$RUN_LITE5_NWD clsstd_nwd=$RUN_CLSSTD_NWD w64=$RUN_W64 | y11n=$RUN_YOLO11N y11s=$RUN_YOLO11S v8n=$RUN_YOLOV8N v10n=$RUN_YOLOV10N"
 log "DATA_DIR=$DATA_DIR | PYTHON_BIN=$PYTHON_BIN"
 log "============================================================"
 
@@ -157,6 +161,10 @@ run_job() {
 [[ "$RUN_LITE5_NWD" == "1" ]]  && run_job "#5_yolo11n_p2_only_lite5_nwd"      "yolo11n_p2_only_lite5_nwd"      "$SPECS_DIR/yolo11n-p2-only-lite5.yaml"    "0.5" "0"
 [[ "$RUN_CLSSTD_NWD" == "1" ]] && run_job "#6_yolo11n_p2_only_lite5_clsstd"   "yolo11n_p2_only_lite5_clsstd_nwd" "$SPECS_DIR/yolo11n-p2-only-lite5.yaml"  "0.5" "1"
 [[ "$RUN_W64" == "1" ]]        && run_job "#7_yolo11n_p2_only_lite5_w64_nwd"  "yolo11n_p2_only_lite5_w64_nwd"  "$SPECS_DIR/yolo11n-p2-only-lite5-w64.yaml" "0.5" "0"
+[[ "$RUN_YOLO11N" == "1" ]]    && run_job "B1_yolo11n_true"                   "yolo11n_true"                   "yolo11n.yaml"                             "0.0" "0"
+[[ "$RUN_YOLO11S" == "1" ]]    && run_job "B2_yolo11s_true"                   "yolo11s_true"                   "yolo11s.yaml"                             "0.0" "0"
+[[ "$RUN_YOLOV8N" == "1" ]]    && run_job "B3_yolov8n_true"                   "yolov8n_true"                   "yolov8n.yaml"                             "0.0" "0"
+[[ "$RUN_YOLOV10N" == "1" ]]   && run_job "B4_yolov10n_true"                  "yolov10n_true"                  "yolov10n.yaml"                            "0.0" "0"
 
 log "--- Generating Official P2 Summary ---"
 "$PYTHON_BIN" - "$EXT_ROOT" "$FAST" << 'PYEOF' | tee -a "$QUEUE_LOG"
@@ -167,7 +175,15 @@ ext_root, want_fast = Path(sys.argv[1]), sys.argv[2] == "1"
 suf = "fast" if want_fast else "full"
 
 items = [
+    ("FULL Anchor: yolo11s_true (100%)", "yolo11s_true",                    False),
+    ("FULL Anchor: yolo11n_true (100%)", "yolo11n_true",                    False),
+    ("FULL Anchor: yolov8n_true (100%)", "yolov8n_true",                    False),
+    ("FULL Anchor: yolov10n_true (100%)", "yolov10n_true",                  False),
     ("FULL Anchor: yolo11n_p2 (100%)",   "yolo11n_p2",                      False),
+    ("B1 yolo11n_true (3-head)",         "yolo11n_true",                    want_fast),
+    ("B2 yolo11s_true (3-head)",         "yolo11s_true",                    want_fast),
+    ("B3 yolov8n_true (3-head)",         "yolov8n_true",                    want_fast),
+    ("B4 yolov10n_true (3-head)",        "yolov10n_true",                   want_fast),
     ("#1 yolo11n_p2",                    "yolo11n_p2",                      want_fast),
     ("#2 yolo11n_p2 + NWD",              "yolo11n_p2_nwd",                  want_fast),
     ("#3 yolo11n_p2_only",               "yolo11n_p2_only",                 want_fast),
