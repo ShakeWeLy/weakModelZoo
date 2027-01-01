@@ -406,6 +406,82 @@ def replace_detect_cv3_with_std_conv(model: torch.nn.Module, conv_cls: Any) -> d
     return info
 
 
+def share_detect_head_convs(model: torch.nn.Module, conv_cls: Any) -> dict[str, Any]:
+    """Share Conv3x3 (s0, s1) and 1x1 pred weights across Detect heads while keeping per-scale BN.
+
+    When head[i] has a different input width than head[0] (e.g. P3=64 vs P2=32), inserts a 1x1
+    channel alignment Conv(c_in -> ref_c_in, k=1) before the shared s0 Conv3x3. Must be called
+    after replace_detect_cv3_with_std_conv() when --cls-std is enabled.
+    """
+    detect = model.model[-1] if hasattr(model, "model") else model
+    if not (hasattr(detect, "cv2") and hasattr(detect, "cv3")):
+        raise RuntimeError(f"Expected Detect head with cv2/cv3, got {type(detect).__name__}")
+    n_heads = len(detect.cv2)
+    if n_heads < 2:
+        raise RuntimeError(f"--shared-head requires >=2 Detect heads, got {n_heads}")
+
+    before = sum(p.numel() for p in detect.parameters())
+    model_before = sum(p.numel() for p in model.parameters())
+
+    for branch_name in ("cv2", "cv3"):
+        branch = getattr(detect, branch_name)
+        ref_seq = branch[0]
+        ref_s0_first, ref_s0_last = _first_and_last_conv2d(ref_seq[0])
+        ref_s1_first, ref_s1_last = _first_and_last_conv2d(ref_seq[1])
+        if ref_s0_first is not ref_s0_last or ref_s1_first is not ref_s1_last:
+            raise RuntimeError(
+                f"--shared-head expects standard single-Conv stages in {branch_name}[0] (enable --cls-std for cv3)"
+            )
+        ref_c_in = ref_s0_first.in_channels
+        ref_c_s0_out = ref_s0_first.out_channels
+        ref_c_s1_out = ref_s1_first.out_channels
+
+        for idx in range(1, n_heads):
+            seq = branch[idx]
+            s0_first, _ = _first_and_last_conv2d(seq[0])
+            c_in = s0_first.in_channels
+            s0_shared = conv_cls(ref_c_in, ref_c_s0_out, 3, 1)
+            s0_shared.conv.weight = ref_s0_first.weight
+            s1_shared = conv_cls(ref_c_s0_out, ref_c_s1_out, 3, 1)
+            s1_shared.conv.weight = ref_s1_first.weight
+            for blk in (s0_shared, s1_shared):
+                for sub in blk.modules():
+                    if isinstance(sub, torch.nn.BatchNorm2d):
+                        sub.eps = 1e-3
+                        sub.momentum = 0.03
+            if c_in != ref_c_in:
+                align = conv_cls(c_in, ref_c_in, 1, 1)
+                for sub in align.modules():
+                    if isinstance(sub, torch.nn.BatchNorm2d):
+                        sub.eps = 1e-3
+                        sub.momentum = 0.03
+                seq[0] = torch.nn.Sequential(align, s0_shared)
+            else:
+                seq[0] = s0_shared
+            seq[1] = s1_shared
+            seq[2].weight = ref_seq[2].weight
+            if ref_seq[2].bias is not None and seq[2].bias is not None:
+                seq[2].bias = ref_seq[2].bias
+
+    after = sum(p.numel() for p in detect.parameters())
+    model_after = sum(p.numel() for p in model.parameters())
+    if after >= before:
+        raise RuntimeError(f"Expected shared Detect params to decrease: {before} -> {after}")
+    info = {
+        "heads_shared": n_heads,
+        "detect_params_before": before,
+        "detect_params_after": after,
+        "delta": after - before,
+        "model_unique_params_pre_fuse": model_after,
+    }
+    print(
+        f"[shared_head OK] tied {n_heads} heads (cv2+cv3 Conv3x3+1x1, per-scale BN) | "
+        f"detect {before:,} -> {after:,} ({after-before:+,}) | model unique {model_before:,} -> {model_after:,}",
+        flush=True,
+    )
+    return info
+
+
 _IMG_EXTS = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
 
 
@@ -484,6 +560,7 @@ def main() -> int:
     parser.add_argument("--nwd-weight", type=float, default=0.5)
     parser.add_argument("--nwd-c", type=float, default=12.0)
     parser.add_argument("--cls-std", action="store_true", help="Replace Detect.cv3 DW+PW with standard Conv3x3x2")
+    parser.add_argument("--shared-head", action="store_true", help="Share Detect cv2+cv3 conv weights across heads with per-scale BN")
     parser.add_argument("--cls-gain", type=float, default=None)
     parser.add_argument("--box-gain", type=float, default=None)
     parser.add_argument("--dfl-gain", type=float, default=None)
@@ -538,7 +615,9 @@ def main() -> int:
     nwd_weight = float(args.nwd_weight)
     nwd_c = float(args.nwd_c)
     cls_std = bool(args.cls_std)
+    shared_head = bool(args.shared_head)
     cls_std_info: dict[str, Any] = {}
+    shared_head_info: dict[str, Any] = {}
 
     _RUNTIME_ATTRS = ("init_criterion", "criterion", "_nwd_live_stats", "_cls_std_info")
 
@@ -546,6 +625,7 @@ def main() -> int:
         def get_model(self, cfg=None, weights=None, verbose=True):
             m = super().get_model(cfg=cfg, weights=weights, verbose=verbose)
             self._saved_cls_std_info = replace_detect_cv3_with_std_conv(m, ULConv) if cls_std else {}
+            self._saved_shared_head_info = share_detect_head_convs(m, ULConv) if shared_head else {}
             orig_init_crit = m.init_criterion
             live_stats: list[dict[str, int]] = []
             self._saved_nwd_stats = live_stats
@@ -583,11 +663,13 @@ def main() -> int:
     probe = YOLO(spec)
     if cls_std:
         replace_detect_cv3_with_std_conv(probe.model, ULConv)
+    if shared_head:
+        share_detect_head_convs(probe.model, ULConv)
     init_params = sum(p.numel() for p in probe.model.parameters())
     print(
-        f"=== [Ultralytics YOLO{'+NWD' if nwd_weight > 0 else ''}{'+clsStd' if cls_std else ''}] "
+        f"=== [Ultralytics YOLO{'+NWD' if nwd_weight > 0 else ''}{'+clsStd' if cls_std else ''}{'+sharedHead' if shared_head else ''}] "
         f"model={args.model} spec={spec} init_params={init_params:,} ({init_params/1e6:.3f}M) "
-        f"nwd_w={nwd_weight} nwd_c={nwd_c} cls_std={cls_std} ep={args.epochs} fast={args.fast} ===",
+        f"nwd_w={nwd_weight} nwd_c={nwd_c} cls_std={cls_std} shared_head={shared_head} ep={args.epochs} fast={args.fast} ===",
         flush=True,
     )
     if nwd_weight > 0.0:
@@ -637,6 +719,7 @@ def main() -> int:
     trainer = CustomDetectionTrainer(overrides=train_kwargs)
     trainer.train()
     cls_std_info = getattr(trainer, "_saved_cls_std_info", {})
+    shared_head_info = getattr(trainer, "_saved_shared_head_info", {})
     if nwd_weight > 0.0:
         live_stats = getattr(trainer, "_saved_nwd_stats", [])
         total_tal = sum(s.get("tal_calls", 0) for s in live_stats)
@@ -702,6 +785,8 @@ def main() -> int:
         "nwd_calls": {"tal": total_tal, "box": total_box},
         "cls_std": cls_std,
         "cls_std_info": cls_std_info,
+        "shared_head": shared_head,
+        "shared_head_info": shared_head_info,
         "cls_gain": args.cls_gain,
         "run_name": run_dir.name,
         "data_dir": str(data_dir),

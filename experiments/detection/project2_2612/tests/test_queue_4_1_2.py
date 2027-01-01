@@ -27,6 +27,7 @@ from baselines.run_yolo11n_p2_nwd import (  # noqa: E402
     preflight_verify_nwd,
     replace_detect_cv3_with_std_conv,
     restore_model_runtime_attrs,
+    share_detect_head_convs,
     strip_model_runtime_attrs,
     write_random_fast_train_list,
 )
@@ -544,3 +545,49 @@ def test_real_ultralytics_preflight_all_specs() -> None:
         preflight_verify_nwd(ym.model, v8DetectionLoss, ul_loss, ul_tal, nwd_weight=0.5, nwd_c=12.0)
         replace_detect_cv3_with_std_conv(ym.model, ULConv)
         preflight_verify_nwd(ym.model, v8DetectionLoss, ul_loss, ul_tal, nwd_weight=0.5, nwd_c=12.0)
+
+
+def test_share_detect_head_convs_real_ultralytics() -> None:
+    """Verify P2/P3 shared-weight Std Detect head (tying, pickle, NWD preflight, and fuse)."""
+    pytest.importorskip("ultralytics")
+    import copy
+    import pickle
+    from ultralytics import YOLO
+    from ultralytics.nn.modules.conv import Conv as ULConv
+    from ultralytics.utils.loss import v8DetectionLoss
+    import ultralytics.utils.loss as ul_loss
+    import ultralytics.utils.tal as ul_tal
+
+    ym = YOLO(str(PROJECT_DIR / "baselines" / "specs" / "yolo11n-p23-lite5.yaml"))
+    replace_detect_cv3_with_std_conv(ym.model, ULConv)
+    before = sum(p.numel() for p in ym.model.parameters())
+    info = share_detect_head_convs(ym.model, ULConv)
+    after = sum(p.numel() for p in ym.model.parameters())
+    assert info["heads_shared"] == 2
+    assert before - after == 101_345
+    assert info["model_unique_params_pre_fuse"] == after
+
+    det = ym.model.model[-1]
+    assert det.cv2[1][0][1].conv.weight is det.cv2[0][0].conv.weight
+    assert det.cv2[1][1].conv.weight is det.cv2[0][1].conv.weight
+    assert det.cv2[1][2].weight is det.cv2[0][2].weight
+    assert det.cv3[1][0][1].conv.weight is det.cv3[0][0].conv.weight
+    assert det.cv3[1][1].conv.weight is det.cv3[0][1].conv.weight
+    assert det.cv3[1][2].weight is det.cv3[0][2].weight
+    # Independent per-scale BN
+    assert det.cv2[1][1].bn is not det.cv2[0][1].bn
+    assert det.cv3[1][1].bn is not det.cv3[0][1].bn
+
+    # deepcopy (EMA) & pickle (checkpoint save/load) preserve tying
+    m_copy = pickle.loads(pickle.dumps(copy.deepcopy(ym.model)))
+    assert m_copy.model[-1].cv2[1][1].conv.weight is m_copy.model[-1].cv2[0][1].conv.weight
+    assert m_copy.model[-1].cv3[1][1].conv.weight is m_copy.model[-1].cv3[0][1].conv.weight
+
+    # Full 2-batch cached NWD preflight + backward
+    preflight_verify_nwd(ym.model, v8DetectionLoss, ul_loss, ul_tal, nwd_weight=0.25, nwd_c=12.0)
+
+    # Fuse + eval forward at 640x640
+    m_copy.eval().fuse()
+    with torch.no_grad():
+        out = m_copy(torch.zeros(1, 3, 640, 640))
+    assert out[0].shape[0] == 1
