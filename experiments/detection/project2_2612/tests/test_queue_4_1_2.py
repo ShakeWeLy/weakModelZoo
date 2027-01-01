@@ -349,9 +349,16 @@ def test_preflight_verify_nwd_dict_and_tensor_items(return_dict: bool) -> None:
             self.stride = torch.tensor([4.0])
             self.assigner = MockAssigner()
             self.bbox_loss = MockBboxLoss()
+            self.shape = None
+            self.anchor_points = None
+            self.stride_tensor = None
 
         def __call__(self, preds, batch):
-            ap, st = loss_mod.make_anchors(preds, self.stride, 0.5)
+            # Mirror Ultralytics v8DetectionLoss: make_anchors is ONLY called when shape changes!
+            if self.shape != preds.shape:
+                self.anchor_points, self.stride_tensor = loss_mod.make_anchors(preds, self.stride, 0.5)
+                self.shape = preds.shape
+            ap, st = self.anchor_points, self.stride_tensor
             gt_px = torch.tensor([[10.0, 10.0, 18.0, 18.0]])
             pd_px = torch.tensor([[14.0, 10.0, 22.0, 18.0]])
             _ = self.assigner.iou_calculation(gt_px, pd_px)
@@ -365,7 +372,7 @@ def test_preflight_verify_nwd_dict_and_tensor_items(return_dict: bool) -> None:
                 torch.tensor([[True]]),
             )
             total = lb * preds.sum() * 0.0 + lb
-            items = {"box": lb.detach(), "cls": torch.tensor(0.5), "dfl": ld.detach()} if return_dict else torch.stack([lb.detach(), torch.tensor(0.5), ld.detach()])
+            items = {"box_loss": lb.detach(), "cls_loss": torch.tensor(0.5), "dfl_loss": ld.detach()} if return_dict else torch.stack([lb.detach(), torch.tensor(0.5), ld.detach()])
             return total, items
 
     class TinyModel(nn.Module):

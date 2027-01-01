@@ -157,10 +157,19 @@ def patch_v8_detection_loss_nwd(
         *a: Any,
         **kw: Any,
     ) -> Any:
-        st = state["stride_tensor"]
-        if w <= 0.0 or st is None or not bool(fg_mask.any().item()):
+        if w <= 0.0 or not bool(fg_mask.any().item()):
             return orig_bbox_forward(
                 pred_dist, pred_bboxes, anchor_points, target_bboxes, target_scores, target_scores_sum, fg_mask, *a, **kw
+            )
+        n_anchors = pred_bboxes.shape[1]
+        st = getattr(criterion, "stride_tensor", None)
+        if not torch.is_tensor(st) or st.shape[0] != n_anchors:
+            st = state["stride_tensor"]
+        if st is None or not torch.is_tensor(st) or st.shape[0] != n_anchors:
+            raise RuntimeError(
+                f"NWD BboxLoss failed to resolve matching stride_tensor for {n_anchors} anchors "
+                f"(criterion.stride_tensor={type(getattr(criterion, 'stride_tensor', None)).__name__}, "
+                f"captured={None if state['stride_tensor'] is None else tuple(state['stride_tensor'].shape)})"
             )
         st_fg = st.unsqueeze(0).expand(pred_bboxes.shape[0], -1, -1)[fg_mask].to(pred_bboxes.device).float()
         saved_box_iou = loss_mod.bbox_iou
@@ -201,7 +210,6 @@ def patch_v8_detection_loss_nwd(
                 return super().__call__(preds, batch)
             finally:
                 loss_mod.make_anchors = saved_ma
-                state["stride_tensor"] = None
 
     criterion.bbox_loss.forward = _nwd_bbox_forward
     criterion.__class__ = _NWDPatchedCriterion
@@ -313,18 +321,22 @@ def preflight_verify_nwd(model: torch.nn.Module, loss_cls: Any, loss_mod: Any, t
         )
         l_nwd, items_nwd = crit_nwd(preds, batch)
         nwd_d = _loss_items_to_dict(items_nwd)
+        # Second call with identical shape verifies cached stride_tensor path (Ultralytics caches make_anchors after call 1)
+        _, items_nwd_cached = crit_nwd(preds.detach(), batch)
+        nwd_cached_d = _loss_items_to_dict(items_nwd_cached)
         loss_scalar = sum(v.sum() for v in l_nwd.values()) if isinstance(l_nwd, dict) else l_nwd.sum()
         if not torch.isfinite(loss_scalar):
             raise RuntimeError(f"NWD preflight produced non-finite loss: {items_nwd}")
-        if stats["tal_calls"] <= 0 or stats["box_calls"] <= 0:
-            raise RuntimeError(f"NWD preflight hooks were not triggered: stats={stats}")
-        box_key = "box" if "box" in ref_d else next(iter(ref_d.keys()))
+        if stats["tal_calls"] < 2 or stats["box_calls"] < 2:
+            raise RuntimeError(f"NWD preflight hooks failed on cached second batch: stats={stats}")
+        box_key = "box" if "box" in ref_d else ("box_loss" if "box_loss" in ref_d else next(iter(ref_d.keys())))
         box_ref = float(ref_d[box_key].item())
         box_nwd = float(nwd_d[box_key].item())
+        box_nwd_cached = float(nwd_cached_d[box_key].item())
         box_diff = abs(box_nwd - box_ref)
-        if nwd_weight > 0.0 and box_diff <= 1e-6:
+        if nwd_weight > 0.0 and (box_diff <= 1e-6 or abs(box_nwd_cached - box_nwd) > 1e-5):
             raise RuntimeError(
-                f"NWD preflight failed: box loss unchanged (ref={box_ref:.5f}, nwd={box_nwd:.5f})"
+                f"NWD preflight failed: box loss mismatch (ref={box_ref:.5f}, nwd={box_nwd:.5f}, cached={box_nwd_cached:.5f})"
             )
         loss_scalar.backward()
         model.zero_grad(set_to_none=True)
@@ -616,8 +628,8 @@ def main() -> int:
         total_tal = sum(s.get("tal_calls", 0) for s in live_stats)
         total_box = sum(s.get("box_calls", 0) for s in live_stats)
         print(f"[NWD train verified] total_tal_calls={total_tal:,} total_box_calls={total_box:,}", flush=True)
-        if total_tal == 0 or total_box == 0:
-            raise RuntimeError(f"Training completed without triggering NWD hooks! tal={total_tal} box={total_box}")
+        if total_tal == 0 or total_box < max(1, total_tal // 2):
+            raise RuntimeError(f"NWD hooks under-triggered during training! tal={total_tal} box={total_box}")
 
     best_pt = run_dir / "ultralytics_train" / "weights" / "best.pt"
     if not best_pt.is_file():
