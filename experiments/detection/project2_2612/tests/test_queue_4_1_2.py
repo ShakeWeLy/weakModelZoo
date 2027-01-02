@@ -707,3 +707,43 @@ def test_dual_shared_17_variants_real_ultralytics(
     onnx_path = tmp_path / f"{variant}.onnx"
     torch.onnx.export(m_fused, x, str(onnx_path), opset_version=17, input_names=["images"], output_names=["output0"])
     assert onnx_path.is_file() and onnx_path.stat().st_size > 100_000
+
+
+@pytest.mark.parametrize(
+    "spec_name",
+    [
+        "yolo11n-p23-trunc5.yaml",
+        "yolo11n-p23-adown-s596.yaml",
+        "yolo11n-p23-scdown-noc2psa.yaml",
+    ],
+)
+def test_18abc_deep_stage_lightweight_specs_real_ultralytics(tmp_path: Path, spec_name: str) -> None:
+    """Verify #18a/#18b/#18c with DualSharedDetect+TaskGate: NWD preflight, best.pt reload, fuse, ONNX."""
+    pytest.importorskip("ultralytics")
+    import copy
+    from ultralytics import YOLO
+    from ultralytics.utils.loss import v8DetectionLoss
+    import ultralytics.utils.loss as ul_loss
+    import ultralytics.utils.tal as ul_tal
+    from src.models.detection.YOLO.ultralytics_heads import DualSharedDetect, install_dual_shared_detect
+
+    ym = YOLO(str(PROJECT_DIR / "baselines" / "specs" / spec_name))
+    info = install_dual_shared_detect(ym.model, c_mid=32, use_task_gate=True)
+    assert isinstance(ym.model.model[-1], DualSharedDetect)
+    assert info["model_unique_params_pre_fuse"] < 620_000
+
+    preflight_verify_nwd(ym.model, v8DetectionLoss, ul_loss, ul_tal, nwd_weight=0.25, nwd_c=12.0)
+
+    pt_path = tmp_path / f"{spec_name}.pt"
+    torch.save({"model": copy.deepcopy(ym.model).eval().half()}, pt_path)
+    reloaded = YOLO(str(pt_path))
+    m_fused = reloaded.model.float().eval().fuse()
+    x = torch.zeros(1, 3, 640, 640)
+    with torch.no_grad():
+        out = m_fused(x)
+    assert out[0].shape == (1, 5, 32000)
+
+    m_fused.model[-1].export = True
+    onnx_path = tmp_path / f"{spec_name}.onnx"
+    torch.onnx.export(m_fused, x, str(onnx_path), opset_version=17, input_names=["images"], output_names=["output0"])
+    assert onnx_path.is_file() and onnx_path.stat().st_size > 100_000

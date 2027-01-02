@@ -71,6 +71,11 @@ RUN_17A="${RUN_17A:-0}"
 RUN_17B="${RUN_17B:-0}"
 RUN_17C="${RUN_17C:-0}"
 RUN_17D="${RUN_17D:-0}"
+RUN_17_NONWD="${RUN_17_NONWD:-0}"
+RUN_17A_NONWD="${RUN_17A_NONWD:-0}"
+RUN_18A="${RUN_18A:-0}"
+RUN_18B="${RUN_18B:-0}"
+RUN_18C="${RUN_18C:-0}"
 
 PASSED=()
 SKIPPED=()
@@ -187,7 +192,12 @@ run_seeds() {
 [[ "$RUN_17A" == "1" ]] && run_seeds "#17a_dualshared_gate"  "yolo11n_p23_lite5_dualshared_gate_nwd025"  "$SPECS_DIR/yolo11n-p23-lite5.yaml"   "0.25" "--dual-shared-head --task-gate"
 [[ "$RUN_17B" == "1" ]] && run_seeds "#17b_dualshared_scale" "yolo11n_p23_lite5_dualshared_scale_nwd025" "$SPECS_DIR/yolo11n-p23-lite5.yaml"   "0.25" "--dual-shared-head --head-scale"
 [[ "$RUN_17C" == "1" ]] && run_seeds "#17c_dualshared_rep"   "yolo11n_p23_lite5_dualshared_rep_nwd025"   "$SPECS_DIR/yolo11n-p23-lite5.yaml"   "0.25" "--dual-shared-head --head-repconv"
-[[ "$RUN_17D" == "1" ]] && run_seeds "#17d_dualshared_sem"   "yolo11n_p23_lite5_dualshared_sem_nwd025"   "$SPECS_DIR/yolo11n-p23-lite5.yaml"   "0.25" "--dual-shared-head --p2-sem-gate"
+[[ "$RUN_17D" == "1" ]]       && run_seeds "#17d_dualshared_sem"       "yolo11n_p23_lite5_dualshared_sem_nwd025"   "$SPECS_DIR/yolo11n-p23-lite5.yaml"          "0.25" "--dual-shared-head --p2-sem-gate"
+[[ "$RUN_17_NONWD" == "1" ]]  && run_seeds "#17_dualshared_noNWD"      "yolo11n_p23_lite5_dualshared"              "$SPECS_DIR/yolo11n-p23-lite5.yaml"          "0.0"  "--dual-shared-head"
+[[ "$RUN_17A_NONWD" == "1" ]] && run_seeds "#17a_dualshared_gate_noNWD" "yolo11n_p23_lite5_dualshared_gate"        "$SPECS_DIR/yolo11n-p23-lite5.yaml"          "0.0"  "--dual-shared-head --task-gate"
+[[ "$RUN_18A" == "1" ]]       && run_seeds "#18a_trunc5_17a"           "yolo11n_p23_trunc5_17a"                    "$SPECS_DIR/yolo11n-p23-trunc5.yaml"         "0.25" "--dual-shared-head --task-gate"
+[[ "$RUN_18B" == "1" ]]       && run_seeds "#18b_adown_s596_17a"       "yolo11n_p23_adown_s596_17a"                "$SPECS_DIR/yolo11n-p23-adown-s596.yaml"     "0.25" "--dual-shared-head --task-gate"
+[[ "$RUN_18C" == "1" ]]       && run_seeds "#18c_scdown_noc2psa_17a"   "yolo11n_p23_scdown_noc2psa_17a"            "$SPECS_DIR/yolo11n-p23-scdown-noc2psa.yaml" "0.25" "--dual-shared-head --task-gate"
 
 log "--- Generating 3-Seed Mean±Std Summary ---"
 "$PYTHON_BIN" - "$EXT_ROOT" "$FAST" "$SEEDS" << 'PYEOF' | tee -a "$QUEUE_LOG"
@@ -211,6 +221,11 @@ items = [
     ("#16 #13 + slim cv2=32 (AsymHead)",  "yolo11n_p23_lite5_asymhead_nwd025"),
     ("#17 DualShared Head (32ch)",        "yolo11n_p23_lite5_dualshared_nwd025"),
     ("#17a #17 + Task-Adaptive Gate",     "yolo11n_p23_lite5_dualshared_gate_nwd025"),
+    ("#17_noNWD DualShared (w=0)",        "yolo11n_p23_lite5_dualshared"),
+    ("#17a_noNWD DualShared+Gate (w=0)",  "yolo11n_p23_lite5_dualshared_gate"),
+    ("#18a #17a + Trunc5 (4-Stage)",      "yolo11n_p23_trunc5_17a"),
+    ("#18b #17a + ADown + S5=96ch",       "yolo11n_p23_adown_s596_17a"),
+    ("#18c #17a + SCDown - C2PSA",        "yolo11n_p23_scdown_noc2psa_17a"),
     ("#17b #17 + FCOS Scale_i",           "yolo11n_p23_lite5_dualshared_scale_nwd025"),
     ("#17c #17 + RepConv",                "yolo11n_p23_lite5_dualshared_rep_nwd025"),
     ("#17d #17 + P3->P2 Semantic Gate",   "yolo11n_p23_lite5_dualshared_sem_nwd025"),
